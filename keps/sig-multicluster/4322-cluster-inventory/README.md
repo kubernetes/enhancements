@@ -1267,18 +1267,6 @@ implementing this enhancement to ensure the enhancements have also solid foundat
   issues, limitations, or areas for improvement. Address this feedback
   by making the necessary changes to the API and iterating on its design
   and functionality.
-- The API should support the addition of scheduling features, such as:
-  - Load balancing: Distribute workloads evenly across clusters based on
-    their current load and capacity.
-  - Affinity and anti-affinity rules: Allow users to define rules for
-    placing workloads on specific clusters or ensuring that certain
-    workloads are not placed on the same cluster.
-  - Priority-based scheduling: Enable users to assign priorities to
-    workloads, ensuring that higher-priority workloads are scheduled
-    before lower-priority ones.
-  - Resource-based scheduling: Schedule workloads based on the
-    availability of specific resources, such as CPU, memory, or storage,
-    in each cluster.
 - The API should expose access information including but not limited to:
   - APIServer endpoint url of the member cluster.
   - Credential with limited access to the member cluster.
@@ -1286,6 +1274,7 @@ implementing this enhancement to ensure the enhancements have also solid foundat
 
 #### GA
 
+- A properties ladder is defined and documented.
 - N examples of real-world usage
 - N installs
 - More rigorous forms of testing—e.g., downgrade tests and scalability
