@@ -100,9 +100,12 @@ kube-scheduler behind a feature gate.
 `staging/src/k8s.io/api/scheduling/v1beta1/types.go` as terminal: "Once this
 condition transitions to True, it serves as a terminal state and will never
 revert to False, even if pods are subsequently evicted and group constraints
-are no longer met." The scheduler enforces that with an explicit guard in
-`updatePodGroupCondition` (`pkg/scheduler/schedule_one_podgroup.go`) that
-refuses to regress the condition. The other declared condition,
+are no longer met." The scheduler enforces that in
+`updateInitiallyScheduledCondition` (`pkg/scheduler/schedule_one_podgroup.go`),
+which skips the write once the cache reports the group as initially scheduled
+(`IsGroupInitiallyScheduled`), including a `True` the scheduler has written but
+the cache has not observed yet (`AssumeGroupInitiallyScheduled`,
+[kubernetes/kubernetes#142777]). The other declared condition,
 `DisruptionTarget`, describes an impending disruption, not the group's current
 membership.
 
@@ -153,7 +156,8 @@ individual ReplicatedJob remain future work".
 
 **StatefulSet and Deployment** integrations ([KEP-6277], [KEP-6276]) bring
 gang policies to in-tree controllers, which widens the set of consumers that
-will ask this question.
+will ask this question. The KEP-6277 document was merged and then reverted
+([kubernetes/enhancements#6451]), so it is cited here by its tracking issue.
 
 None of them can read the group's current state from the group itself, so
 each derives its own view from pods.
@@ -272,10 +276,11 @@ checks in a window where the cache is briefly stale.
 staleness characteristics as pod status, and keep fail-closed behavior in
 consumers such as the PDB path.
 
-**An alpha condition on a GA API.** [KEP-4671] plans GA for `PodGroup`
-(`scheduling.k8s.io/v1`) in v1.38 ([kubernetes/enhancements#6349]), before
-this KEP's alpha in v1.39, so this alpha would add a condition type to a GA
-API.
+**An alpha condition on a GA API.** [KEP-4671] targets GA for `PodGroup`
+(`scheduling.k8s.io/v1`) in v1.38 ([kubernetes/enhancements#6349]). If that
+lands before this KEP's alpha in v1.39, this alpha adds a condition type to a
+GA API. Otherwise it adds one to the `v1beta1` API, which serves `PodGroup`
+today together with `v1alpha3`.
 
 *Mitigation:* conditions are a `[]metav1.Condition` list with no enumeration
 of valid types, so this adds no schema change and no validation change. The
@@ -304,8 +309,9 @@ rate on a large cluster.
 No schema change. `PodGroupStatus.Conditions` already exists. This KEP adds
 one known condition type and two reasons as Go constants next to the existing
 ones in each served version of the `PodGroup` API types
-(`staging/src/k8s.io/api/scheduling/v1beta1/types.go` today, and `v1` once the
-GA planned for v1.38 lands), and documents them in the `Conditions` field
+(`staging/src/k8s.io/api/scheduling/v1beta1/types.go` and `v1alpha3` today,
+and `v1` once the GA planned for v1.38 lands), and documents them in the
+`Conditions` field
 comment, marked as alpha:
 
 ```go
@@ -353,8 +359,8 @@ design, just as they leave the gang plugin's view: the scheduler's pod
 informer does not see terminal pods, so a finished member cannot be told apart
 from a lost one. For workloads whose members complete, the controller that
 owns `minCount` is expected to lower it as work finishes, which is what the
-proposed Job controller change for [kubernetes/kubernetes#142330] does for a
-defaulted `minCount`. The count and `minCount` then fall together, and the
+proposed Job controller change for [kubernetes/kubernetes#142330]
+([kubernetes/kubernetes#142628], open) does for a defaulted `minCount`. The count and `minCount` then fall together, and the
 condition stays `True` while the Job finishes. With a user-set `minCount`, or a
 controller that does not lower it, the condition reports `BelowMinCount` as
 members finish. That is accurate: a replacement for a lost member would not be
@@ -381,9 +387,10 @@ The count already exists in the scheduler cache. The work is publishing it.
    `PodGroup` update moves `minCount` across the current count.
 2. A status writer in the scheduler consumes pending transitions and patches
    the condition on the `status` subresource with its own patch. It cannot
-   go through `updatePodGroupCondition`, which refuses to move any condition
-   off `True` (the guard that keeps `PodGroupInitiallyScheduled` terminal),
-   and unlike `util.PatchPodGroupStatus` it sets a `resourceVersion`
+   go through `updateInitiallyScheduledCondition`, which writes only
+   `PodGroupInitiallyScheduled` and skips every write once the group has been
+   initially scheduled (the guard that keeps that condition terminal), and
+   unlike `util.PatchPodGroupStatus` it sets a `resourceVersion`
    precondition; see below. With `SchedulerAsyncAPICalls` enabled the
    patch goes through the asynchronous API-call queue ([KEP-5229]), which
    needs a new `PodGroup` status patch call type next to today's
@@ -452,9 +459,10 @@ mismatch; the condition is not defined for it.
   conditions and the release note, which will each state that a
   `CompositePodGroup` does not get the condition in alpha. `minGroupCount`
   raises the same runtime question one level up, which is an
-  [open question](#open-questions) to resolve for beta. Recursive failure
-  statuses for hierarchies are being added in [kubernetes/kubernetes#141860],
-  and the beta decision should build on them.
+  [open question](#open-questions) to resolve for beta. `CompositePodGroup`
+  statuses ([kubernetes/kubernetes#140670]) and recursive failure statuses for
+  hierarchies ([kubernetes/kubernetes#141860]) have merged, and the beta
+  decision should build on them.
 - **`disruptionMode` ([KEP-5710]) and EvictionRequest ([KEP-4563]).**
   Orthogonal. Those govern whether members may be disrupted; this reports
   what happened after they were.
@@ -730,6 +738,10 @@ transition writer.
   [kubernetes/kubernetes#136334]; the recovery policy moved to future work
   with its use cases.
 - 2026-09-22: KEP PR opened, targeting alpha in v1.39.
+- 2026-09-28 to 2026-10-02: first review round addressed.
+- 2026-11-15: references updated against kubernetes/kubernetes master after
+  the v1.38 changes to `PodGroup` status handling, and PRR approval file
+  added for alpha in v1.39.
 
 ## Drawbacks
 
@@ -878,14 +890,18 @@ identified consumer and is not proposed.
 [KEP-5732]: /keps/sig-scheduling/5732-topology-aware-workload-scheduling/README.md
 [KEP-6012]: /keps/sig-scheduling/6012-composite-podgroup-api/README.md
 [KEP-6089]: /keps/sig-scheduling/6089-was-controller-apis/README.md
-[KEP-6276]: https://github.com/kubernetes/enhancements/issues/6276
-[KEP-6277]: /keps/sig-apps/6277-integrate-workload-with-statefulset/README.md
+[KEP-6276]: /keps/sig-apps/6276-integrate-workload-with-deployment/README.md
+[KEP-6277]: https://github.com/kubernetes/enhancements/issues/6277
 [kubernetes/kubernetes#136334]: https://github.com/kubernetes/kubernetes/issues/136334
+[kubernetes/kubernetes#140670]: https://github.com/kubernetes/kubernetes/pull/140670
 [kubernetes/kubernetes#141860]: https://github.com/kubernetes/kubernetes/pull/141860
+[kubernetes/kubernetes#142628]: https://github.com/kubernetes/kubernetes/pull/142628
+[kubernetes/kubernetes#142777]: https://github.com/kubernetes/kubernetes/pull/142777
 [kubernetes/kubernetes#142269]: https://github.com/kubernetes/kubernetes/issues/142269
 [kubernetes/kubernetes#142330]: https://github.com/kubernetes/kubernetes/issues/142330
 [kubernetes/enhancements#5671]: https://github.com/kubernetes/enhancements/pull/5671
 [kubernetes/enhancements#6349]: https://github.com/kubernetes/enhancements/pull/6349
+[kubernetes/enhancements#6451]: https://github.com/kubernetes/enhancements/pull/6451
 [kubernetes-sigs/lws#979]: https://github.com/kubernetes-sigs/lws/pull/979
 [kubernetes-sigs/lws#1056]: https://github.com/kubernetes-sigs/lws/issues/1056
 [kubernetes-sigs/jobset#1253]: https://github.com/kubernetes-sigs/jobset/pull/1253
