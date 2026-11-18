@@ -490,7 +490,7 @@ type NodeAllocatableOverhead struct {
 
 #### Pod API Changes
 
-We add a new field `AdditionalNodeAllocatableResources` to `PodStatus` (renamed from `NodeAllocatableResourceClaimStatuses` in Alpha) as a way to pass the allocation details from the `DynamicResources` plugin to the kube-scheduler accounting logic.
+We add a new field `ExtraNodeAllocatableResources` to `PodStatus` (renamed from `NodeAllocatableResourceClaimStatuses` in Alpha) as a way to pass the allocation details from the `DynamicResources` plugin to the kube-scheduler accounting logic.
 
 ```go
 // In k8s.io/api/core/v1/types.go
@@ -499,10 +499,10 @@ We add a new field `AdditionalNodeAllocatableResources` to `PodStatus` (renamed 
 type PodStatus struct {
     // ... existing fields
 
-  // NodeAllocatableResourceClaimStatuses is tombstoned since it got replaced with AdditionalNodeAllocatableResources.
+  // NodeAllocatableResourceClaimStatuses is tombstoned since it got replaced with ExtraNodeAllocatableResources.
   // NodeAllocatableResourceClaimStatuses []NodeAllocatableResourceClaimStatus `json:"nodeAllocatableResourceClaimStatuses,omitempty" patchStrategy:"merge" patchMergeKey:"resourceClaimName" protobuf:"bytes,21,rep,name=nodeAllocatableResourceClaimStatuses"`
 
-  // AdditionalNodeAllocatableResources contains the status of node allocatable resources
+  // ExtraNodeAllocatableResources contains the status of node allocatable resources
   // that were allocated for this pod outside of direct spec requests (e.g., through DRA claims). 
   // This includes resources currently
   // reported in v1.Node `status.allocatable` that are not extended resources
@@ -511,7 +511,7 @@ type PodStatus struct {
   // +featureGate=DRANodeAllocatableResources
   // +optional
   // +listType=atomic
-  AdditionalNodeAllocatableResources []AdditionalNodeAllocatableResource `json:"additionalNodeAllocatableResources,omitempty" protobuf:"bytes,25,rep,name=additionalNodeAllocatableResources"`
+  ExtraNodeAllocatableResources []AdditionalNodeAllocatableResource `json:"extraNodeAllocatableResources,omitempty" protobuf:"bytes,25,rep,name=extraNodeAllocatableResources"`
 }
 
 // AdditionalNodeAllocatableResource describes the status of
@@ -610,7 +610,7 @@ type NodeAllocatableOverheadResources struct {
 	// +k8s:optional
 	PerPod *resource.Quantity `json:"perPod,omitempty" protobuf:"bytes,2,opt,name=perPod"`
 	// PerContainer is the variable overhead quantity applied for each container referencing the source.
-	// The container references are recorded in `additionalNodeAllocatableResources.containers`.
+	// The container references are recorded in `extraNodeAllocatableResources.containers`.
 	// The total overhead quantity allocated for the source is computed as:
 	// Quantity = PerPod + (PerContainer * NumReferences)
 	// Kubelet accounts for this overhead in cgroups:
@@ -685,7 +685,7 @@ type NodeAllocatableOverheadResources struct {
       - name: my-cpu-claim
         resourceClaimName: cpu-claim
     status:
-      additionalNodeAllocatableResources:
+      extraNodeAllocatableResources:
       - source:
           apiGroup: resource.k8s.io
           kind: ResourceClaim
@@ -765,7 +765,7 @@ type NodeAllocatableOverheadResources struct {
       - name: cpu-claim
         resourceClaimName: shared-cpu-pool-claim
     status:
-      additionalNodeAllocatableResources:
+      extraNodeAllocatableResources:
       - source:
           apiGroup: resource.k8s.io
           kind: ResourceClaim
@@ -835,7 +835,7 @@ type NodeAllocatableOverheadResources struct {
       - name: gpu-ref
         resourceClaimName: tensor-accelerator-claim
     status:
-      additionalNodeAllocatableResources:
+      extraNodeAllocatableResources:
       - source:
           apiGroup: resource.k8s.io
           kind: ResourceClaim
@@ -946,7 +946,7 @@ type NodeAllocatableOverheadResources struct {
       - name: cache-claim
         resourceClaimName: l3-cache-claim
     status:
-      additionalNodeAllocatableResources:
+      extraNodeAllocatableResources:
       - source:
           apiGroup: resource.k8s.io
           kind: ResourceClaim
@@ -960,8 +960,8 @@ type NodeAllocatableOverheadResources struct {
 
 5.  Fungible Resource Claim (GPU or CPU)
   *   The claim template uses `firstAvailable` to request either a GPU or a slice of 30 exclusive CPUs.
-  *   If the scheduler selects the GPU, `additionalNodeAllocatableResources` remains empty because the GPU does not manage node allocatable resources.
-  *   If the scheduler selects the CPU slice, `additionalNodeAllocatableResources` is populated with the 30 CPUs.
+  *   If the scheduler selects the GPU, `extraNodeAllocatableResources` remains empty because the GPU does not manage node allocatable resources.
+  *   If the scheduler selects the CPU slice, `extraNodeAllocatableResources` is populated with the 30 CPUs.
 
   ```yaml
     # ResourceClaimTemplate for Fungibility
@@ -1001,11 +1001,11 @@ type NodeAllocatableOverheadResources struct {
     ---
     # Pod Status (Scenario A: GPU Selected)
     status:
-      additionalNodeAllocatableResources: []
+      extraNodeAllocatableResources: []
     ---
     # Pod Status (Scenario B: CPU Selected)
     status:
-      additionalNodeAllocatableResources:
+      extraNodeAllocatableResources:
       - source:
           apiGroup: resource.k8s.io
           kind: ResourceClaim
@@ -1024,8 +1024,8 @@ type NodeAllocatableOverheadResources struct {
 * If `mapping` is specified, it must use either `deviceMultiplier` or a combination of `capacityKey` and `capacityMultiplier`. These options are mutually exclusive.
 * If `capacityKey` is specified, it must be a valid qualified name and `capacityMultiplier` is required.
 * If the `overhead` field is specified, it must contain at least one non-negative value for either the `perPod` or `perContainer` overhead quantities.
-* For `PodStatus` updates, each entry in the `additionalNodeAllocatableResources` array is validated as follows:
-  *  `source` must be unique across all entries in `additionalNodeAllocatableResources`.
+* For `PodStatus` updates, each entry in the `extraNodeAllocatableResources` array is validated as follows:
+  *  `source` must be unique across all entries in `extraNodeAllocatableResources`.
   * `source.apiGroup` and `source.kind` must be known types. Currently, only `apiGroup: "resource.k8s.io"` and 
     `kind: "ResourceClaim"` is supported (future KEPs may introduce additional source types along with their corresponding validation rules).
   * When `source.kind` is `ResourceClaim`, `source.name` must reference a valid `ResourceClaim` associated with the pod 
@@ -1037,13 +1037,13 @@ type NodeAllocatableOverheadResources struct {
 ### Kube-Scheduler Changes
 
 The scheduler stages walkthrough below focuses on the DRA node allocatable use case which includes `DynamicResources` and `NodeResourcesFit` plugins, but
-both the scheduler architecture and the `pod.status.additionalNodeAllocatableResources` API are designed so that other existing/future plugins
+both the scheduler architecture and the `pod.status.extraNodeAllocatableResources` API are designed so that other existing/future plugins
 can contribute additional node allocatable footprints on a pod. To support this, the scheduler design follows the below principles:
-1.  Per-node `AdditionalNodeAllocatableResources` are stored in `CycleState` with a shared, plugin-agnostic key (outside any individual plugin's state). 
+1.  Per-node `ExtraNodeAllocatableResources` are stored in `CycleState` with a shared, plugin-agnostic key (outside any individual plugin's state). 
     This enables multiple plugins to incrementally append or read a pod's additional node allocatable resources for each candidate node.
 2.  Each plugin that contributes or checks node allocatable resources in the `Filter` stage must evaluate the entire resource footprint computed so far (by reading other plugins contributions from `CycleState`).
     This ensures that the last plugin to run in the chain always validates the complete footprint regardless of plugin execution order.
-3.  `NodeResourcesFit` plugin will remain the single owner for scoring and would also be the single writer that patches the pod status (`pod.status.additionalNodeAllocatableResources`) during `PreBind`.
+3.  `NodeResourcesFit` plugin will remain the single owner for scoring and would also be the single writer that patches the pod status (`pod.status.extraNodeAllocatableResources`) during `PreBind`.
 
 For the DRA node allocatable case, the scheduling stages work as follows:
 
@@ -1082,12 +1082,12 @@ For the DRA node allocatable case, the scheduling stages work as follows:
               cgroup conflicts. Auxiliary overhead mappings (`nodeAllocatableResources[...].overhead`) are
               allowed to share across pods ([details](#handling-shared-claims)).
       *   This total effective demand is checked against the node's allocatable resources and node is filtered out if it does not have enough capacity.
-      *   The calculated node allocatable resource allocations for the pod on this specific node (`AdditionalNodeAllocatableResources`) are
+      *   The calculated node allocatable resource allocations for the pod on this specific node (`ExtraNodeAllocatableResources`) are
           stored in `CycleState` with a plugin-agnostic key. This is needed for passing the node-specific allocation information to other plugins' `Filter` stage or 
           to the later `Score`, `Assume`, and `PreBind` stages.
 
 3.  **Score Stage:** `NodeResourcesFit` and `NodeResourcesBalancedAllocation` include the pod's node specific DRA allocations when scoring a candidate node. 
-    This is done by reading the `AdditionalNodeAllocatableResources` stored in the shared `CycleState` key during `Filter` (see [Scoring](#scoring)).
+    This is done by reading the `ExtraNodeAllocatableResources` stored in the shared `CycleState` key during `Filter` (see [Scoring](#scoring)).
 
 4.  **Scheduler Internal Cache Update:** After a node is selected, the scheduler updates its internal cache to reflect the
     resources consumed by the new pod. This stage is critical for maintaining the internal cache consistent. The scheduler
@@ -1097,21 +1097,21 @@ For the DRA node allocatable case, the scheduling stages work as follows:
     scheduler's in-memory cache immediately.
     *   The scheduler framework retrieves the node-specific allocation status from the cycle state which was populated 
         during the `Filter` stage.
-    *   This is then applied to the in-memory copy of the Pod object's status (`pod.status.additionalNodeAllocatableResources`) that the 
+    *   This is then applied to the in-memory copy of the Pod object's status (`pod.status.extraNodeAllocatableResources`) that the 
         scheduler is about to "assume".
     *   The pod's overall resource footprint is natively computed via `PodInfo.CalculateResource()` (`pkg/scheduler/framework/types.go`), which 
-        sums standard requests and allocations from `pod.status.additionalNodeAllocatableResources`. This is added to `nodeInfo.Requested`.
+        sums standard requests and allocations from `pod.status.extraNodeAllocatableResources`. This is added to `nodeInfo.Requested`.
 
 5.  **PreBind Stage:** This stage performs actions right before the pod is bound to the node. `NodeResourcesFit` implements `PreBind` (and `Unreserve`) 
-    to read the selected node's resolved node allocatable allocations from `CycleState` and patch `pod.status.additionalNodeAllocatableResources` 
+    to read the selected node's resolved node allocatable allocations from `CycleState` and patch `pod.status.extraNodeAllocatableResources` 
     which is evaluated by `ResourceQuota` admission in `kube-apiserver`—see [Enforcement for Incoming Pods with DRA Claims](#enforcement-for-incoming-pods-with-dra-claims) 
     and consumed by Kubelet during [pod admission](#kubelet-admission-control) and [cgroup enforcement](#cgroup-enforcement). 
     The `DynamicResources` calls `bindClaim` to update `ResourceClaim.Status` with the allocated devices and reservation.
-    -   If `NodeResourcesFit` runs before the `DynamicResources` plugin (the default order), `NodeResourcesFit.PreBind` patches `pod.status.additionalNodeAllocatableResources` first. 
+    -   If `NodeResourcesFit` runs before the `DynamicResources` plugin (the default order), `NodeResourcesFit.PreBind` patches `pod.status.extraNodeAllocatableResources` first. 
         If quota is exceeded, `PreBind` fails and `ResourceClaim` is not reserved. If `NodeResourcesFit.PreBind` succeeds and `DynamicResources.PreBind` (or `Bind`) fails subsequently, 
-        `NodeResourcesFit.Unreserve` clears `pod.status.additionalNodeAllocatableResources` to release the quota.
+        `NodeResourcesFit.Unreserve` clears `pod.status.extraNodeAllocatableResources` to release the quota.
     -   If `NodeResourcesFit` runs after the `DynamicResources` plugin, `DynamicResources.PreBind` (`bindClaim`) runs first, followed by `NodeResourcesFit.PreBind` patching 
-        `pod.status.additionalNodeAllocatableResources`. If `NodeResourcesFit.PreBind` fails (e.g., on quota rejection), the scheduler runs `Unreserve`, where 
+        `pod.status.extraNodeAllocatableResources`. If `NodeResourcesFit.PreBind` fails (e.g., on quota rejection), the scheduler runs `Unreserve`, where 
         `DynamicResources.Unreserve` removes the claim reservation (`ReservedFor`) and reverts the claim allocation.
 
 6.  **Bind Stage:** This stage executes asynchronously after the main scheduling cycle has decided on a node. The scheduler
@@ -1133,14 +1133,14 @@ To ensure consistent resource accounting across multiple consumers, the core log
 resource footprint, including DRA-managed node allocatable resources, will be centralized in the `PodRequests` function within the
 `k8s.io/component-helpers/resource` package. This helper function is currently used by various components, including scheduler plugins like `NodeResourcesFit`, the `NodeInfo` cache update, and the Kubelet's admission handler. 
 
-Reader components (such as `HPA`, `ResourceQuota`, and `kubectl describe node`) can consume `pod.status.additionalNodeAllocatableResources` via `PodRequests()` 
+Reader components (such as `HPA`, `ResourceQuota`, and `kubectl describe node`) can consume `pod.status.extraNodeAllocatableResources` via `PodRequests()` 
 without checking a feature gate, whereas components that run or simulate scheduling (`kube-scheduler`, `Cluster Autoscaler`) will still check the `DRANodeAllocatableResources` feature gate.
 
 The total node allocatable resource requirements for a pod are determined as follows:
 *   **With Pod-Level Resources**: If pod-level resources (`pod.spec.resources.requests`) are specified for a resource, they define the overall footprint for that resource. Individual container-level requests and any DRA status allocations/overheads are ignored.
 *   **Without Pod-Level Resources**: The footprint is calculated by combining standard container requests and DRA status allocations:
     - For each container, its effective request is the sum of its standard resource requests and any DRA allocations it references. We get these 
-      DRA allocations from the fields in `pod.status.additionalNodeAllocatableResources` (both `mapping` and `overhead` mappings).
+      DRA allocations from the fields in `pod.status.extraNodeAllocatableResources` (both `mapping` and `overhead` mappings).
     - If init containers reference a claim with an overhead.perContainer mapping, we rely on the existing logic used with standard requests where the
       peak of regular and init containers' resources is considered.
     - Any pod-scoped DRA overheads (`overhead.perPod`) are added directly to this total.
@@ -1149,11 +1149,11 @@ The total node allocatable resource requirements for a pod are determined as fol
     - With Pod-Level Resources:
       - When a running pod is resized, the pod-level Spec (`pod.spec.resources.requests`) is updated. Before the Kubelet accepts and actuates this resize, the scheduler computes the footprint (in `PodRequests()`) 
         using the maximum of `desired` (`pod.spec.resources.requests`), `allocated` (`pod.status.allocatedResources`), and `actuated` (`pod.status.resources.requests`) resources.
-      - Because the pod-level `allocated` and `actuated` status APIs are updated to include DRA, this `max` calculation automatically accounts for the DRA resources. We do not need to include `pod.status.additionalNodeAllocatableResources` again.
+      - Because the pod-level `allocated` and `actuated` status APIs are updated to include DRA, this `max` calculation automatically accounts for the DRA resources. We do not need to include `pod.status.extraNodeAllocatableResources` again.
     - Without Pod-Level Resources:
       - When a running pod is resized, standard container requests are updated in the Spec. Before Kubelet actuates the resize, `PodRequests()` computes the standard container requests using the maximum of `desired` (`container.resources.requests`),
        `allocated` (`containerStatuses[*].allocatedResources`), and `actuated` (`containerStatuses[*].resources.requests`) resources, and adds the static DRA resources.  Since `actuated` already contains DRA enforced values, we need to deduplicate 
-       this before adding `pod.status.additionalNodeAllocatableResources` so that DRA resources are not double-counted.
+       this before adding `pod.status.extraNodeAllocatableResources` so that DRA resources are not double-counted.
 
 #### Integration with Pod Level Resources
 
@@ -1185,7 +1185,7 @@ lower-overhead option, the capacity remains unused. It is not recommended to use
 Containers within the same pod can reference the same `ResourceClaim`. The node allocatable resources associated with the claim are accounted for 
 only once for the entire pod, as described in the Resource Calculation section. The resource calculation shared library function 
 `PodRequests()` can effectively handle de-duplication for claims shared within a single pod, as all necessary information is self-contained 
-within the Pod scope (standard requests in Spec and DRA requests in `status.additionalNodeAllocatableResources`).
+within the Pod scope (standard requests in Spec and DRA requests in `status.extraNodeAllocatableResources`).
 
 **Inter-Pod Sharing:**
 
@@ -1194,7 +1194,7 @@ Sharing `ResourceClaim`s that manage node allocatable resources across different
     Sharing pools of direct native resources creates severe accounting ambiguities (attributing fractional pool costs against distinct pod-level budgets) and intense Kubelet cgroup reconciliation friction.
 2.  **Accelerator Overheads (Only `Overhead` field is set)**: The `DynamicResources` plugin **allows sharing across pods**. Auxiliary overheads represent host memory or 
     auxiliary tracking structures required per consumer pod/reference. Because these represent standard additive overheads without dynamic draw-down interactions, 
-    the scheduler and Kubelet safely accumulate and sum all resources directly from `pod.Status.AdditionalNodeAllocatableResources` for each individual pod independently.
+    the scheduler and Kubelet safely accumulate and sum all resources directly from `pod.Status.ExtraNodeAllocatableResources` for each individual pod independently.
 
 The `DynamicResources` plugin enforces the sharing restriction during the `Filter` stage by inspecting the claim's
 existing consumers (`claim.status.reservedFor`): if an allocated claim with a `mapping` entry is already reserved for
@@ -1217,7 +1217,7 @@ later allocations. Each such device is marked with `adminAccess: true` in the al
 
 For node allocatable resources, the workload's own claim already accounts for the device's resources, so charging the admin
 claim again would double count the node. Admin access results therefore contribute no footprint, get no entry in
-`pod.status.additionalNodeAllocatableResources`, and do not block or get blocked by the mapped-claim sharing rule.
+`pod.status.extraNodeAllocatableResources`, and do not block or get blocked by the mapped-claim sharing rule.
 
 #### Multiple Claims per Container
 
@@ -1255,7 +1255,7 @@ pod's request vector once during `PreScore` and reuses it to score every node.
 With DRA node allocatable resources, scoring accounts for dynamic claim resources for this calculation:
 
 * **Existing pods on a node:** Covered automatically. Their footprint in `nodeInfo.GetRequested()` includes node 
-allocatable resources allocated to claims via `pod.status.additionalNodeAllocatableResources` (both for running 
+allocatable resources allocated to claims via `pod.status.extraNodeAllocatableResources` (both for running 
 pods and assumed pods in the scheduler cache).
 * **The pod being scored:** The footprint can vary per node because the same claim may resolve to different resource 
 quantities on different nodes. During `Filter`, the `DynamicResources` plugin records the pod's node-specific claim 
@@ -1289,7 +1289,7 @@ cannot affect other co-located pods on the node. This helps to keep the KEP gene
 
 #### Key Principles
 *   Kubelet's DRA-specific adjustments to cgroup enforcement are derived solely from 
-    `pod.status.additionalNodeAllocatableResources` as updated by the scheduler.
+    `pod.status.extraNodeAllocatableResources` as updated by the scheduler.
 *   If Pod Level Resources are explicitly specified, that takes precedence at both the scheduler level for
     accounting and the node level for cgroup enforcement.
 *   The QoS classification of a pod remains determined strictly by the standard requests and limits in the
@@ -1300,7 +1300,7 @@ cannot affect other co-located pods on the node. This helps to keep the KEP gene
 
 #### Cgroup Enforcement
 
-To enforce container and pod-level cgroup settings, Kubelet reads `AdditionalNodeAllocatableResources` from `pod.Status` and uses this 
+To enforce container and pod-level cgroup settings, Kubelet reads `ExtraNodeAllocatableResources` from `pod.Status` and uses this 
 information along with standard resource requests and limits specified in the Pod Spec (`pod.spec.containers[].resources` and `pod.spec.resources` 
 when using Pod-Level Resources) to determine the overall cgroup allocations. Kubelet evaluates cgroup settings at both the pod level and container level.
 
@@ -1345,7 +1345,7 @@ HugePages Limit = Sum(Spec.Limits[hugepages-<size>]) + DRADirectMapped(hugepages
 
 *   **`Sum(Spec.Requests[resource])`**: Sum of requests across all containers in the pod.
 *   **`Sum(Spec.Limits[resource])`**: Sum of limits across all containers in the pod.
-*   **`DRADirectMapped(resource)`**: Sum of direct mapped DRA allocations for all the claims referenced in the pod (obtained from `pod.status.additionalNodeAllocatableResources[].mapping[].quantity`).
+*   **`DRADirectMapped(resource)`**: Sum of direct mapped DRA allocations for all the claims referenced in the pod (obtained from `pod.status.extraNodeAllocatableResources[].mapping[].quantity`).
 *   **`DRAOverheadMappedPodTotal(resource)`**: Sum of overhead mapped DRA allocations across all distinct claims allocated to the pod, obtained as `PerPod + (PerContainer * len(containers))`.
 
 **Why Pod Level Cgroup Limits includes DRA allocations?**
@@ -1383,9 +1383,9 @@ HugePages Limit = Spec.Limits[hugepages-<size>] + DRADirectMapped(hugepages-<siz
 *   **`Spec.Requests[resource]`**: Standard request specified in `pod.spec.containers[].resources.requests` (or default value if unset)
 *   **`Spec.Limits[resource]`**: Standard limit specified in `pod.spec.containers[].resources.limits`. If container-level limits are omitted
     but `PodLevelResources` (`pod.spec.resources.limits`) are explicitly specified, this value falls back to the pod level resource limit.
-*   **`DRADirectMapped(resource)`**: Sum of direct compute resources allocated via DRA (e.g., resources allocated via cpu/memory dra driver), obtained from `pod.status.additionalNodeAllocatableResources[].mapping[].quantity`.
-*   **`DRAOverheadMappedPerContainer(resource)`**: Sum of overhead resources allocated via DRA (e.g., additional cpu/memory resources for a GPU device), obtained from `pod.status.additionalNodeAllocatableResources[].overhead[].perContainer`.
-*   **`DRAOverheadMappedPerPod(resource)`**: Sum of overhead DRA allocations for the pod, obtained from `pod.status.additionalNodeAllocatableResources[].overhead[].perPod`.
+*   **`DRADirectMapped(resource)`**: Sum of direct compute resources allocated via DRA (e.g., resources allocated via cpu/memory dra driver), obtained from `pod.status.extraNodeAllocatableResources[].mapping[].quantity`.
+*   **`DRAOverheadMappedPerContainer(resource)`**: Sum of overhead resources allocated via DRA (e.g., additional cpu/memory resources for a GPU device), obtained from `pod.status.extraNodeAllocatableResources[].overhead[].perContainer`.
+*   **`DRAOverheadMappedPerPod(resource)`**: Sum of overhead DRA allocations for the pod, obtained from `pod.status.extraNodeAllocatableResources[].overhead[].perPod`.
     *   Since the claim resources are shared by all containers referencing the claim, the per-pod overhead is included in the limit of all the containers, but is counted exactly once at the parent pod-level cgroup ceiling.
 
 **Why Container Level Limits includes DRA allocations?**
@@ -1527,7 +1527,7 @@ spec:
 
 # Pod Status
 status:
-  additionalNodeAllocatableResources:
+  extraNodeAllocatableResources:
   - source:
       apiGroup: resource.k8s.io
       kind: ResourceClaim
@@ -1570,7 +1570,7 @@ spec:
 
 # Pod Status
 status:
-  additionalNodeAllocatableResources:
+  extraNodeAllocatableResources:
   - source:
       apiGroup: resource.k8s.io
       kind: ResourceClaim
@@ -1616,7 +1616,7 @@ spec:
 
 # Pod Status
 status:
-  additionalNodeAllocatableResources:
+  extraNodeAllocatableResources:
   - source:
       apiGroup: resource.k8s.io
       kind: ResourceClaim
@@ -1673,7 +1673,7 @@ spec:
 
 # Pod Status
 status:
-  additionalNodeAllocatableResources:
+  extraNodeAllocatableResources:
   - source:
       apiGroup: resource.k8s.io
       kind: ResourceClaim
@@ -1730,7 +1730,7 @@ spec:
 
 # Pod Status
 status:
-  additionalNodeAllocatableResources:
+  extraNodeAllocatableResources:
   - source:
       apiGroup: resource.k8s.io
       kind: ResourceClaim
@@ -1789,7 +1789,7 @@ spec:
 
 # Pod Status
 status:
-  additionalNodeAllocatableResources:
+  extraNodeAllocatableResources:
   - source:
       apiGroup: resource.k8s.io
       kind: ResourceClaim
@@ -1879,7 +1879,7 @@ is compared to their requests.
     volume, not the pod. Since a claim raises the pod's total storage, so a volume that grows more than its own `sizeLimit` is still
     evicted.
 
-The resource quantities are available through `pod.status.additionalNodeAllocatableResources` like cpu and memory, so `ResourceQuota`
+The resource quantities are available through `pod.status.extraNodeAllocatableResources` like cpu and memory, so `ResourceQuota`
 accounts them under `requests.ephemeral-storage` and `limits.ephemeral-storage` with no additional changes.
 
 
@@ -2033,7 +2033,7 @@ node allocatable resources:
     *   Reported in the API via the `.status.containerStatuses[i].resources` field.
     *   **Behavior with DRA**: During cgroup generation (`generateLinuxContainerResources` and
         `ResourceConfigForPod`), Kubelet dynamically inflates limits by summing standard Spec limits and DRA
-        allocations read from `pod.status.additionalNodeAllocatableResources`. Therefore, the actual limits
+        allocations read from `pod.status.extraNodeAllocatableResources`. Therefore, the actual limits
         reported in `.status.resources.limits` and `containerStatuses[*].resources.limits` natively reflect
         the combined standard and DRA resources based on the defined [cgroup enforcement](#cgroup-enforcement)
         rules. Both initial pod creation and resize actuation share the exact same cgroup configuration code. 
@@ -2043,7 +2043,7 @@ node allocatable resources:
 #### Integration with In-Place Pod Vertical Scaling
 
 In the control plane, when the scheduler computes a resizing pod's footprint, because `PodRequests()` aggregates
-the DRA allocations from `pod.status.additionalNodeAllocatableResources`, the scheduler accurately tracks
+the DRA allocations from `pod.status.extraNodeAllocatableResources`, the scheduler accurately tracks
 total resource footprint during resize.
 
 On the node, when Kubelet evaluates whether a resize fits on the node (`canAdmitPod`), the Allocation Manager
@@ -2057,10 +2057,10 @@ The Kubelet has its own admission check
 to ensure a pod can run on the node, even after the scheduler has placed it. It utilizes the `PodRequests()` function from
 the `k8s.io/component-helpers/resource`. This shared helper has been enhanced to support unified accounting. When
 calculating a pod's requirements, it aggregates the standard requests from pod Spec with the DRA allocations recorded in
-`pod.status.additionalNodeAllocatableResources`. Because the scheduler populates this status field during the PreBind stage, the
+`pod.status.extraNodeAllocatableResources`. Because the scheduler populates this status field during the PreBind stage, the
 Kubelet validates the pod's comprehensive resource footprint. 
 
-This admission-time lookup reads directly from the **`pod.status.additionalNodeAllocatableResources`** API field. This allows Kubelet's 
+This admission-time lookup reads directly from the **`pod.status.extraNodeAllocatableResources`** API field. This allows Kubelet's 
 Vertical Scaling Admission Controller (`canAdmitPod` inside `AllocationManager`) to accurately evaluate resource-fit during vertical resizing
 without needing to persist DRA allocations in Kubelet's local disk checkpoints (`allocatedState` or `actuatedState`). Because DRA allocations 
 are immutable after scheduling, Kubelet can bypass the local checkpoints for DRA evaluation, relying instead on this API status field as
@@ -2082,7 +2082,7 @@ To account for and enforce DRA node allocatable resources, the mechanism covers 
 #### Accounting for Running Pods with DRA Claims
 
 When admitting a new pod that does not use DRA claims (or when the ResourceQuota controller calculates namespace 
-usage), quota must account for existing pods that consume DRA resources. Their footprints are persisted in `pod.status.additionalNodeAllocatableResources`.
+usage), quota must account for existing pods that consume DRA resources. Their footprints are persisted in `pod.status.extraNodeAllocatableResources`.
 
 As described in the scheduler and Kubelet sections, the shared `component-helpers` functions (`PodRequests` and 
 `PodLimits`) aggregate standard spec requests with DRA allocations from this status field. The core pod quota evaluator 
@@ -2100,16 +2100,16 @@ exact footprint depends on the selected node and its `ResourceSlice` definitions
 (Pods with explicit pod-level resources in `pod.spec.resources` are charged their full declared budget at creation, and the scheduler validates during 
 `Filter` that container requests plus the DRA footprint fit within that budget.)
 
-For pods without pod-level resources covering the resource, quota is evaluated during `PreBind` when `NodeResourcesFit.PreBind` patches `pod.status.additionalNodeAllocatableResources`.
+For pods without pod-level resources covering the resource, quota is evaluated during `PreBind` when `NodeResourcesFit.PreBind` patches `pod.status.extraNodeAllocatableResources`.
 *   **`ResourceQuota` Admission on `pod/status`:** The `ResourceQuota` admission plugin in `kube-apiserver` currently skips `status` subresources. This would be updated to evaluate
-    `pod/status` updates that modify `additionalNodeAllocatableResources` to a non-empty value.
+    `pod/status` updates that modify `extraNodeAllocatableResources` to a non-empty value.
 *   **On Quota Rejection:** If the status patch exceeds namespace quota, `kube-apiserver` rejects the patch. `NodeResourcesFit.PreBind` returns an error and
    `PreBind` aborts before `DynamicResources.PreBind` runs (in the default plugin order), so no claim allocation is written to etcd. The scheduler calls `Unreserve`, 
     clears the assumed pod from cache, and moves the `Pending` pod to the exponential backoff queue to retry until quota is freed or the pod is deleted. 
     The non-spec additional node resources like DRA device capacity remain free for other pods to consume, while the `pod.spec` resources already charged 
     to quota at pod admission remain consumed, just like any other unscheduled pod in the scheduler queue.
 *   **On Quota Success:** `ResourceQuota` usage is updated in the API server, and `DynamicResources.PreBind` proceeds with `bindClaim` to allocate and reserve the claim before binding the pod.
-    If `DynamicResources.PreBind` or `Bind` fails subsequently, `NodeResourcesFit.Unreserve` clears `pod.status.additionalNodeAllocatableResources` (`[]`), releasing the quota.
+    If `DynamicResources.PreBind` or `Bind` fails subsequently, `NodeResourcesFit.Unreserve` clears `pod.status.extraNodeAllocatableResources` (`[]`), releasing the quota.
 
 Because the scheduler's `Filter` stage does not consider quota, a pod in a namespace that is out of quota 
 still goes through node selection before evaluation in `PreBind` on each backoff retry (exponential backoff 
@@ -2118,11 +2118,11 @@ this KEP (see [Scheduler-Side Quota Plugin](#scheduler-side-quota-plugin)).
 
 ### HPA Integration
 
-The HorizontalPodAutoscaler (HPA) controller compares a pod's observed resource usage against its requested resources. Currently, HPA only reads requests from `pod.spec` and ignores `pod.status.additionalNodeAllocatableResources`, which has two implications for pods consuming node allocatable resources via DRA:
+The HorizontalPodAutoscaler (HPA) controller compares a pod's observed resource usage against its requested resources. Currently, HPA only reads requests from `pod.spec` and ignores `pod.status.extraNodeAllocatableResources`, which has two implications for pods consuming node allocatable resources via DRA:
 *   **Over-scaling:** Because a pod's actual CPU or memory usage includes resources consumed via its DRA allocation while HPA only considers the smaller `pod.spec` request, HPA computes an inflated utilization percentage and scales up excessively.
 *   **Unable to scale DRA-only pods:** If a pod obtains all of its CPU or memory through a DRA `ResourceClaim` without specifying a corresponding standard request in `pod.spec`, HPA treats the pod as having no request for that resource and fails to compute utilization at all.
 
-To address this, the HPA controller will use the shared `PodRequests` helper when computing pod resource requests, incorporating both `pod.spec` requests and DRA allocations from `pod.status.additionalNodeAllocatableResources` for accurate scaling decisions.
+To address this, the HPA controller will use the shared `PodRequests` helper when computing pod resource requests, incorporating both `pod.spec` requests and DRA allocations from `pod.status.extraNodeAllocatableResources` for accurate scaling decisions.
 
 ### Cluster Autoscaler Integration
 
@@ -2133,7 +2133,7 @@ Cluster Autoscaler already supports DRA. It snapshots ResourceClaims, ResourceSl
 the real scheduler plugins over that snapshot. When the `DRANodeAllocatableResources` feature gate is enabled, it will be updated to also account for DRA node allocatable resources:
 
 *   The autoscaler computes pod requests through the shared `component-helpers` `PodRequests` function so the additional node allocatable footprint is included.
-*   The scheduler records the footprint in `pod.status.additionalNodeAllocatableResources` during `PreBind`,
+*   The scheduler records the footprint in `pod.status.extraNodeAllocatableResources` during `PreBind`,
     which the simulation does not run. When the feature gate is enabled and the scheduler plugin has computed the DRA footprint, the autoscaler fills in this status field the same way it fills in simulated claim reservations, and clears it when a pod is unscheduled.
 
 ### Node Capacity Reporting
@@ -2461,7 +2461,7 @@ extending the production code to implement this enhancement.
 Unit tests will be added for all new and modified logic within the `kube-scheduler` and `kubelet` components.
 
 -   Ensuring the new fields in `Device` and `PodStatus` are validated correctly, including the mapping combinations and the
-    immutability of `additionalNodeAllocatableResources` once the pod is bound.
+    immutability of `extraNodeAllocatableResources` once the pod is bound.
 -   Scheduler Plugin Logic (`NodeResourcesFit`, `DynamicResources`):
     -   Verify `NodeResourcesFit` filters on standard requests, includes the pod's node-specific DRA allocations
         when they are already populated by DRA plugin. A node is feasible only if both plugin's checks pass under either plugin order.
@@ -2470,7 +2470,7 @@ Unit tests will be added for all new and modified logic within the `kube-schedul
         auxiliary overheads).
     -   Verify that inter-pod sharing of Mapped device claims is correctly blocked during the Filter stage,
         while inter-pod sharing of Overhead claims is permitted.
-    -   Validating that `NodeResourcesFit.PreBind` patches `pod.status.additionalNodeAllocatableResources` before `DynamicResources.PreBind` (`bindClaim`) runs, and that `NodeResourcesFit.Unreserve` clears it if a subsequent `PreBind` or `Bind` step fails.
+    -   Validating that `NodeResourcesFit.PreBind` patches `pod.status.extraNodeAllocatableResources` before `DynamicResources.PreBind` (`bindClaim`) runs, and that `NodeResourcesFit.Unreserve` clears it if a subsequent `PreBind` or `Bind` step fails.
     -   Verify the scheduler-assigned claim name for extended resources backed by DRA is recorded in the status patch and the
         claim is created with the same name only after the patch is accepted; a rejected patch creates nothing.
     -   Verify admin access results contribute no footprint and no status entry.
@@ -2481,7 +2481,7 @@ Unit tests will be added for all new and modified logic within the `kube-schedul
     -   Verify namespace usage includes the DRA footprint (`mapping`, per-pod and per-container `overhead`) and drops when the
         pod is deleted.
     -   Verify a pod declaring pod-level resources produces a zero delta at the status write.
-    -   Verify only writes changing `additionalNodeAllocatableResources` are evaluated against quota; other status writes
+    -   Verify only writes changing `extraNodeAllocatableResources` are evaluated against quota; other status writes
         are unaffected.
 -   Scheduler Framework:
     -   Verify `NodeInfo` cache updates correctly in the `Assume` stage and reflects resources allocated to node allocatable resource claims.
@@ -2493,13 +2493,13 @@ Unit tests will be added for all new and modified logic within the `kube-schedul
             and regular container requests.
         -   Verify pod level resources when specified for a resource, continues to take precedence over per-container requests,
             include node allocatable claim requests.
-        -   Verify that the node allocatable resources from `pod.status.additionalNodeAllocatableResources` are correctly added to the pod's effective standard resource requests.
+        -   Verify that the node allocatable resources from `pod.status.extraNodeAllocatableResources` are correctly added to the pod's effective standard resource requests.
         -   Test that existing logic for different `PodResourcesOptions` (e.g., `ExcludeOverhead`, `SkipPodLevelResources`) continues to 
             work as expected when DRA node allocatable resources are present, including correct handling of `pod.spec.overhead`.
 -   Kubelet Admission Check
-    -   Verifying that the admission check correctly uses the DRA node allocatable resource from the pod's `status.additionalNodeAllocatableResources` field.
+    -   Verifying that the admission check correctly uses the DRA node allocatable resource from the pod's `status.extraNodeAllocatableResources` field.
 -   Kubelet Cgroup Enforcement (`pkg/kubelet/kuberuntime/kuberuntime_container_linux.go`, `pkg/kubelet/cm/helpers_linux.go`):
-    -   Verify that container and pod-level CPU quota and memory limit correctly sum standard Spec limits and DRA allocations from `pod.status.additionalNodeAllocatableResources`.
+    -   Verify that container and pod-level CPU quota and memory limit correctly sum standard Spec limits and DRA allocations from `pod.status.extraNodeAllocatableResources`.
     -   Verify that CPU shares remain purely based on standard Spec requests.
     -   Verify that container OOM score adjustments (`oom_score_adj`) correctly incorporate DRA memory status allocations 
         for Burstable pods using equal-splitting across referencing containers.
@@ -2516,7 +2516,7 @@ Unit tests will be added for all new and modified logic within the `kube-schedul
     -   Verify eviction ranking and preemption use requests that include the DRA footprint.
     -   Verify ephemeral storage: disk-pressure ranking, pod-level limit eviction, and container-level limit eviction account
         for DRA claim allocations; a pod without a spec limit stays unlimited; behavior is unchanged with the gate disabled.
--   HPA request computation includes the DRA footprint when `pod.status.additionalNodeAllocatableResources` is populated on the pod.
+-   HPA request computation includes the DRA footprint when `pod.status.extraNodeAllocatableResources` is populated on the pod.
 
 **Coverage:**
 
@@ -2556,13 +2556,13 @@ scoring, and HPA tests will be added with the beta implementation.
 -   Validate that fungible claims resulting in different node allocatable resource footprints are accounted for correctly on a per-node basis.
 -   Verify that the scheduler correctly enforces inter-pod sharing restrictions, blocking pods that attempt to
     share `Mapping` devices.
--   Tests to validate the `pod.status.additionalNodeAllocatableResources` is populated correctly and the kubelet
+-   Tests to validate the `pod.status.extraNodeAllocatableResources` is populated correctly and the kubelet
     admission check correctly computes the effective pod resource request.
 -   Test that `NodeResourcesFit` scoring (LeastAllocated and MostAllocated) accounts for the DRA node allocatable footprint of both existing pods and the pod being scheduled across candidate nodes.
 -   Test that `NodeResourcesBalancedAllocation` scoring balances CPU and memory ratios incorporating DRA node allocatable requests.
 
 **Kubelet:**
--   Test that the Kubelet's admission handler correctly factors in the node allocatable resources specified in `pod.status.additionalNodeAllocatableResources` 
+-   Test that the Kubelet's admission handler correctly factors in the node allocatable resources specified in `pod.status.extraNodeAllocatableResources` 
     when deciding whether to admit a pod.
 -   Test that Kubelet correctly generates Linux cgroup configurations summing standard Spec limits and DRA allocations.
 
@@ -2623,7 +2623,7 @@ e2e tests added for alpha: [SIG Node](https://testgrid.k8s.io/sig-node-dynamic-r
 
 #### Alpha2
 
--   Enhance Kubelet to utilize `pod.status.additionalNodeAllocatableResources` for cgroup management
+-   Enhance Kubelet to utilize `pod.status.extraNodeAllocatableResources` for cgroup management
     and OOM score adjustments.
 -   Support use cases where DRA directly models node allocatable resources (such as exclusive CPU allocation or
     consumable capacity pools) as well as use cases where specialized devices declare auxiliary node allocatable
@@ -2669,22 +2669,22 @@ e2e tests added for alpha: [SIG Node](https://testgrid.k8s.io/sig-node-dynamic-r
 -   **Upgrade:** Enabling the feature gate on an existing cluster is safe. The new accounting logic will apply
     to any newly scheduled pods or pods that are re-scheduled. Existing pods with node allocatable resource claims would 
     continue to run, but their claim request will not be reflected in the scheduler's `NodeInfo` cache as these 
-    pods lack `pod.status.additionalNodeAllocatableResources` field. On the node, Kubelet will continue to 
+    pods lack `pod.status.extraNodeAllocatableResources` field. On the node, Kubelet will continue to 
     enforce cgroups based solely on standard Spec values for existing pods. To fully resynchronize control-plane 
     accounting and node cgroup limit inflation, the pods with node allocatable resource claims must be restarted.
     -   **`pod.status` field rename in Beta**:
         Pods scheduled with the alpha feature gate enabled in v1.37 must be recreated after upgrading to v1.38:
-        - In v1.38, the alpha `pod.status.nodeAllocatableResourceClaimStatuses` field is tombstoned and replaced by `pod.status.additionalNodeAllocatableResources`.
+        - In v1.38, the alpha `pod.status.nodeAllocatableResourceClaimStatuses` field is tombstoned and replaced by `pod.status.extraNodeAllocatableResources`.
         - Running containers retain their existing DRA inflated cgroups during normal operation. However, because an upgraded v1.38 Kubelet ignores the tombstoned field,
           cgroups will revert to spec only values upon container restart, node reboot, or in-place resize.
-        - Recreating these pods allows the v1.38 scheduler to populate `pod.status.additionalNodeAllocatableResources`, and restoring accounting and node cgroup enforcement.
+        - Recreating these pods allows the v1.38 scheduler to populate `pod.status.extraNodeAllocatableResources`, and restoring accounting and node cgroup enforcement.
 
 -   **Downgrade:** Disabling the feature gate requires a kube-scheduler and kubelet restart. Upon startup, the
     scheduler rebuilds the NodeInfo cache without considering DRA node allocatable resources. The scheduler's view
     of resource usage for existing pods will be incomplete (underestimated) as it does not consider claim-based
     requests, potentially leading to oversubscription of the node if new pods are scheduled. On the node, Kubelet 
     will not dynamically trigger cgroup updates during regular sync loops. Running containers will continue to operate
-    with their existing DRA-included cgroup limits. Kubelet will ignore `pod.status.additionalNodeAllocatableResources` 
+    with their existing DRA-included cgroup limits. Kubelet will ignore `pod.status.extraNodeAllocatableResources` 
     and revert cgroup limits to standard Spec only limits upon container restarts.
 
 
@@ -2698,7 +2698,7 @@ e2e tests added for alpha: [SIG Node](https://testgrid.k8s.io/sig-node-dynamic-r
     - A new declared feature `DRANodeAllocatableResources` is registered in `node.status.declaredFeatures`.
       The API server admission controller uses this framework to validate and reject `ResourceSlice` objects that contain `nodeAllocatableResources` mappings if they target a node that lacks support for this feature.
 -   **`pod.status` Field Rename & Component Skew**:
-    - `pod.status.additionalNodeAllocatableResources` in v1.38 replaces the alpha `nodeAllocatableResourceClaimStatuses` field. 
+    - `pod.status.extraNodeAllocatableResources` in v1.38 replaces the alpha `nodeAllocatableResourceClaimStatuses` field. 
       Because v1.37 components do not recognize the new field, the `DRANodeAllocatableResources` feature gate uses `MinCompatibilityVersion` for beta graduation:
       ```go
       DRANodeAllocatableResources: {
@@ -2736,7 +2736,7 @@ while the gate is disabled, any node allocatable resources specified in their DR
 This can lead to node oversubscription as the scheduler's view of available resources on the node will be incomplete. 
 
 On nodes, running containers will continue to operate with their existing DRA included cgroup limits. Kubelet will only
-ignore `pod.status.additionalNodeAllocatableResources` and revert cgroup limits back to standard Spec
+ignore `pod.status.extraNodeAllocatableResources` and revert cgroup limits back to standard Spec
 limits upon subsequent container restarts or recreations. 
 
 ###### What happens if we reenable the feature if it was previously rolled back?
@@ -2751,7 +2751,7 @@ resynchronize control-plane accounting and node cgroup limit inflation, pods uti
 ###### Are there any tests for feature enablement/disablement?
 
 Feature enablement and disablement are tested through unit and integration tests.
-Tests also verify that when the feature gate is disabled, existing pods with `pod.status.additionalNodeAllocatableResources` populated remain valid, while the field is dropped for new pods and ignored in resource calculations.
+Tests also verify that when the feature gate is disabled, existing pods with `pod.status.extraNodeAllocatableResources` populated remain valid, while the field is dropped for new pods and ignored in resource calculations.
 
 ### Rollout, Upgrade and Rollback Planning
 
@@ -2801,13 +2801,13 @@ are missing a bunch of machinery and tooling and can't do that now.
 Manual testing of the enable -> disable -> enable lifecycle was tested on Kind cluster with the feature gate enabled on 1.37:
 
 1. **Upgrade (Enable):** Enable feature gate on API server, scheduler, and Kubelet; deploy `dra-driver-cpu` and a pod 
-requesting DRA CPU. Verify `pod.status.additionalNodeAllocatableResources` is populated, scheduler cache reflects the 
+requesting DRA CPU. Verify `pod.status.extraNodeAllocatableResources` is populated, scheduler cache reflects the 
 combined footprint, and Kubelet inflates container cgroups.
 2. **Downgrade (Disable):** Disable gate. Verify running pods continue uninterrupted and keep their recorded footprints in
 quota usage until deleted, new pods with DRA claims are scheduled without accounting and do not inflate cgroups, and restarting
 a container reverts its cgroup limits to standard Spec.
 3. **Upgrade (Re-enable):** Re-enable feature gate. Verify new pods regain unified accounting, pod status with 
-`additionalNodeAllocatableResources`, and cgroup inflation, and restarting earlier pods resynchronizes node cgroups.
+`extraNodeAllocatableResources`, and cgroup inflation, and restarting earlier pods resynchronizes node cgroups.
 
 ###### Is the rollout accompanied by any deprecations and/or removals of features, APIs, fields of API types, flags, etc.?
 
@@ -2815,7 +2815,7 @@ a container reverts its cgroup limits to standard Spec.
 Even if applying deprecation policies, they may still surprise some users.
 -->
 
-Yes. The alpha `pod.status.nodeAllocatableResourceClaimStatuses` field is replaced by `pod.status.additionalNodeAllocatableResources` in v1.38. 
+Yes. The alpha `pod.status.nodeAllocatableResourceClaimStatuses` field is replaced by `pod.status.extraNodeAllocatableResources` in v1.38. 
 Pods using the feature with alpha feature gate enabled must be recreated after upgrade (see [Upgrade / Downgrade Strategy](#upgrade--downgrade-strategy)).
 
 ### Monitoring Requirements
@@ -2830,7 +2830,7 @@ previous answers based on experience in the field.
 ###### How can an operator determine if the feature is in use by workloads?
 
 - `ResourceSlice` objects containing `Device` entries with `nodeAllocatableResources`.
-- Pods with `status.additionalNodeAllocatableResources` populated.
+- Pods with `status.extraNodeAllocatableResources` populated.
 
 ###### How can someone using this feature know that it is working for their instance?
 
@@ -2844,7 +2844,7 @@ Recall that end users cannot usually observe component logs or access metrics.
 -->
 
 - [x] API .status
-  - Other field: `pod.status.additionalNodeAllocatableResources`
+  - Other field: `pod.status.extraNodeAllocatableResources`
   - Details: Pods referencing node allocatable resource claims have this status field populated with their allocated footprint.
 
 ###### What are the reasonable SLOs (Service Level Objectives) for the enhancement?
@@ -2978,7 +2978,7 @@ Describe them, providing:
 -->
 
 Yes. Individual `ResourceSlice` and `Pod` objects will have additional structured fields (`nodeAllocatableResources`
-and `additionalNodeAllocatableResources`). However, because these fields are populated only for specialized workloads
+and `extraNodeAllocatableResources`). However, because these fields are populated only for specialized workloads
 utilizing DRA node allocatable claims, the overall cluster-wide memory and etcd storage footprint increase is minimal.
 
 ###### Will enabling / using this feature result in increasing time taken by any operations covered by existing SLIs/SLOs?
