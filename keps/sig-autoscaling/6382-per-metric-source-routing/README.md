@@ -399,6 +399,14 @@ with a full bucket. TLS transports and connection pools are already shared by
 client-go across clients built from the same config, so they are not the
 concern.
 
+The rate limit in question is the existing `kube-controller-manager`
+client-side limit, set by the
+[`--kube-api-qps` and `--kube-api-burst`](https://kubernetes.io/docs/reference/command-line-tools-reference/kube-controller-manager/)
+flags (20 and 30 by default). This KEP adds no new rate limiting and no new
+configuration. Per-group clients are built from the same client config the
+HPA controller already uses for the default external metrics client, so they
+pick up the same values.
+
 The number of entries is bounded by the number of distinct `apiGroup` values
 across all HPAs, which in practice is a handful, but a typo or a hostile
 tenant can add entries. The map is therefore a fixed-size LRU cache holding
