@@ -183,6 +183,15 @@ HPA metrics, leaving the managed registration untouched.
 - The HPA controller does not perform discovery for external metrics. The URL
   version is always `v1beta1`, exactly as it is for
   `external.metrics.k8s.io` today.
+- If the external metrics API is ever promoted beyond `v1beta1`, the
+  controller will need to handle more than one version per group, since
+  providers serving a custom group may upgrade at different times. The
+  expected approach is the one being taken for the resource metrics API
+  (`metrics.k8s.io`), where the controller prefers `v1` and falls back to
+  `v1beta1` when `v1` is not served; see
+  [kubernetes/kubernetes#141366](https://github.com/kubernetes/kubernetes/pull/141366).
+  The version choice would be made per API group. This is out of scope for
+  this KEP and would be addressed when such a version is introduced.
 
 ### Risks and Mitigations
 
