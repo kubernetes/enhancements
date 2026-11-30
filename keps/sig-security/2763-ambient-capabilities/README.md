@@ -435,9 +435,9 @@ These checks apply to regular, init and ephemeral containers. All other requirem
 
 Kubelet copies the new `securityContext.capabilities.ambient` field from the container spec into the existing CRI v1 `Capability.add_ambient_capabilities` field.
 
-containerd and CRI-O must use the same precedence as ordinary capability additions and drops. Start with an empty ambient set and apply, in order:
+containerd and CRI-O must resolve ambient capability requests using the same `ALL` expansion and add/drop precedence as ordinary capability requests. Start with an empty ambient set and apply the following steps in order.
 
-1. If `add_ambient_capabilities` contains `ALL`, select all host kernel capabilities.
+1. If `add_ambient_capabilities` contains `ALL`, select the same capability set the runtime uses to expand `ALL` in `add_capabilities`.
 2. If `drop_capabilities` contains `ALL`, clear the selection.
 3. Add individually named ambient capabilities.
 4. Remove individually named drops.
@@ -477,6 +477,7 @@ We propose that the changes be made in the following order:
 ### Test Plan
 
 Run the same CRI tests on containerd and CRI-O. Verify precedence, the five capability sets at process launch, exec behavior, and request failures.
+For each runtime, verify that `add_ambient_capabilities: ["ALL"]` and `add_capabilities: ["ALL"]` select the same capabilities before applying drops, including when the daemon's effective set is smaller than the kernel-supported set.
 
 <!--
 **Note:** *Not required until targeted at a release.*
