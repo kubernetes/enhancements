@@ -18,11 +18,13 @@
   - [API Changes](#api-changes)
   - [Feature Gate and RBAC](#feature-gate-and-rbac)
   - [Controller Changes](#controller-changes)
+    - [Management Modes](#management-modes)
     - [OwnerReferences Relationship](#ownerreferences-relationship)
     - [Creation Ordering](#creation-ordering)
     - [workloadbuilder Integration](#workloadbuilder-integration)
     - [Scaling and HPA](#scaling-and-hpa)
   - [Mutability and Validation](#mutability-and-validation)
+  - [Bring-your-own Workload and PodGroup](#bring-your-own-workload-and-podgroup)
   - [Test Plan](#test-plan)
     - [Unit Tests](#unit-tests)
     - [Integration Tests](#integration-tests)
@@ -44,7 +46,6 @@
 - [Future Work](#future-work)
   - [Elastic Gang Semantics](#elastic-gang-semantics)
   - [CompositePodGroup](#compositepodgroup)
-  - [BYO Workload and PodGroup](#byo-workload-and-podgroup)
 - [Drawbacks](#drawbacks)
 - [Alternatives](#alternatives)
 <!-- /toc -->
@@ -107,6 +108,13 @@ Volcano, Kueue, KAI or Coscheduling plugin.
   topology domain.
 - Support shared DRA resource claims for Deployment replicas, including claims backed by
   `ResourceClaimTemplate` objects.
+- When the Deployment is not the root of the workload tree (a parent controller compiles and owns
+  the `Workload`), defer `Workload` management to that parent, preserving the
+  root-controller-as-compiler principle. A parent may own the `Workload` while still delegating
+  `PodGroup` management to the Deployment's ReplicaSets. The parent signals this split via
+  [KEP-6089]'s downward-mapping annotations on the Deployment, so the ReplicaSet controller can
+  still create and manage the `PodGroup` for its own pods.
+- Support a user pre-created `Workload` for a Deployment through the same annotation path.
 - Re-evaluate `RollingUpdate` strategy with gang scheduling (deferred to Beta).
 - Re-evaluate elastic gang semantics with multiple PodGroups per ReplicaSet for
   `minCount < replicas` (deferred to Beta).
@@ -156,10 +164,17 @@ The key design principles:
   which is mutable to support scaling. Setting or unsetting `minCount` is allowed.
   An unset value auto-tracks `replicas`, while an explicit value acts as a fixed floor.
 - Deployments own the `Workload` for its lifecycle, and ReplicaSets own individual `PodGroups`
-  for revision-specific scheduling. Each PodGroup also carries a non-controller ownerReference to
-  the Workload for lifecycle management, matching the Job pattern ([KEP-5547]). Supported by
-  deterministic naming and reconciliation, creation is fully idempotent so that controllers
-  recover missing objects after crashes while garbage collection handles cleanup.
+  for revision-specific scheduling. Each PodGroup references its Workload through
+  `spec.workloadRef`. Supported by deterministic naming and reconciliation, creation is fully
+  idempotent so that controllers recover missing objects after crashes while garbage collection
+  handles cleanup.
+- **The Root Controller is the Compiler.** By default, the Deployment controller compiles and
+  manages the scheduler-facing `Workload` for a Deployment that sets `spec.scheduling`.
+  * When `scheduling.k8s.io/workload-name` and `scheduling.k8s.io/group-template-name` select a
+    template in an external `Workload` (ancestor-owned or user pre-created), the `Workload` is the
+    authoritative compiler output, and the Deployment controller does not create its own.
+  * The ReplicaSet controller may still create and manage the runtime `PodGroup` without owning
+    the `Workload`, but neither controller adopts or mutates the external `Workload`.
 
 ### Deployment Integration - API Usage Examples
 
@@ -237,7 +252,7 @@ spec:
 apiVersion: scheduling.k8s.io/v1beta1
 kind: PodGroup
 metadata:
-  name: inference-server-<podTemplateHash>
+  name: <workload-name>-<podGroup-template-name>-<hash>
   namespace: ml-serving
   ownerReferences:
   - apiVersion: apps/v1
@@ -245,11 +260,10 @@ metadata:
     name: inference-server-<podTemplateHash>
     uid: <rs-uid>
     controller: true
-  - apiVersion: scheduling.k8s.io/v1beta1
-    kind: Workload
-    name: inference-server-<hash>
-    uid: <workload-uid>
 spec:
+  workloadRef:
+    workloadName: inference-server-<hash>
+    templateName: inference-server-pgt-0
   schedulingPolicy:
     gang:
       minCount: 3
@@ -355,15 +369,13 @@ reports unavailable replicas through its standard status conditions.
 - With `Recreate` strategy, the old ReplicaSet scales to zero and its PodGroup and
   ResourceClaims are released before the new ReplicaSet is created. A transient overlap
   of old and new claims is possible due to async cleanup but is unlikely in practice.
-- `revisionHistoryLimit` retains old ReplicaSets for rollback metadata only. PodGroups are
-  explicitly deleted at scale-to-zero, so they are already gone before the ReplicaSet becomes a
-  history entry. A scheduling-enabled ReplicaSet carries a controller-managed cleanup finalizer.
-  When the ReplicaSet is deleted, the ReplicaSet controller requests deletion of the PodGroup
-  controlled by that ReplicaSet with the matching UID if present, then removes the cleanup finalizer.
-  The `podgroup-protection` finalizer keeps PodGroup deletion ordered with referencing Pod cleanup.
-  The ReplicaSet controller continues to process the cleanup finalizer when
-  `WorkloadWithDeployment` is disabled. It does not create or reconcile new scheduling objects
-  while the gate is disabled.
+- `revisionHistoryLimit` retains old ReplicaSets for rollback metadata only. While scheduling
+  reconciliation is enabled, PodGroups are explicitly deleted at scale-to-zero, so they are
+  already gone before the ReplicaSet becomes a history entry. When the ReplicaSet is deleted,
+  standard garbage collection removes its controller-owned PodGroup. The `podgroup-protection`
+  finalizer keeps PodGroup deletion ordered with referencing Pod cleanup. When
+  `WorkloadWithDeployment` is disabled, the controller does not create or reconcile new
+  scheduling objects.
 - Named ResourceClaims pin all revisions to the same node (the node where the device is allocated).
   If the node lacks capacity for the gang's pods and their requested resources, the update may
   remain Pending.
@@ -478,10 +490,44 @@ The `replicaset-controller` ClusterRole grants:
 
 ### Controller Changes
 
+#### Management Modes
+
+The Deployment controller classifies each Deployment into one of three management modes, which
+determines how much of the scheduling tree it owns. The mode is a pure function of the Deployment
+object. Rules are evaluated in order.
+
+- **`manageNone`** applies when any of the following is true.
+  - The `WorkloadWithDeployment` feature gate is disabled.
+  - `spec.template.spec.schedulingGroup` is set (bring-your-own `PodGroup`).
+  - The Deployment sets neither `spec.scheduling` nor a delegation annotation.
+
+  Neither controller creates a `Workload` or `PodGroup`, and pods keep whatever
+  `schedulingGroup` the pod template carries.
+- **`managePodGroupOnly`** applies when the Deployment carries `scheduling.k8s.io/workload-name`
+  or `scheduling.k8s.io/group-template-name`.
+  - The Deployment controller does not create a `Workload` and copies both annotations onto the
+    new ReplicaSet.
+  - The ReplicaSet controller gets the external `Workload` named by
+    `scheduling.k8s.io/workload-name`, uses the `PodGroupTemplate` named by
+    `scheduling.k8s.io/group-template-name`, and creates the runtime `PodGroup` only.
+- **`manageBoth`** applies when `spec.scheduling` is set.
+  - The Deployment controller compiles and owns the `Workload`.
+  - The Deployment controller sets `scheduling.k8s.io/workload-name` and
+    `scheduling.k8s.io/group-template-name` on the new ReplicaSet to its own `Workload` and
+    template name.
+  - The ReplicaSet controller creates and owns the runtime `PodGroup` from that template.
+
+In both `managePodGroupOnly` and `manageBoth`, the ReplicaSet controller locates the `Workload` and
+`PodGroupTemplate` only through these annotations on the ReplicaSet.
+
+Validation rejects `spec.scheduling` together with `schedulingGroup` or with either annotation (see
+[Mutability and Validation](#mutability-and-validation)), so `spec.scheduling` is never silently
+ignored.
+
 #### OwnerReferences Relationship
 
-The ownerReferences relationship between `Deployment`, `ReplicaSet`, `Workload`,
-`PodGroup`, and `Pod` is as follows:
+The ownerReferences and logical scheduling references between
+`Deployment`, `ReplicaSet`, `Workload`, `PodGroup`, and `Pod` are as follows:
 
 ```mermaid
 flowchart BT
@@ -492,26 +538,27 @@ flowchart BT
     Deployment[Deployment]
 
     Pod -->|ownerRef <br/> controller| ReplicaSet
-    Pod -->|ownerRef <br/> non-controller| PodGroup
+    Pod -.->|spec.schedulingGroup.podGroupName| PodGroup
     ReplicaSet -->|ownerRef <br/> controller| Deployment
     PodGroup -->|ownerRef <br/> controller| ReplicaSet
-    PodGroup -->|ownerRef <br/> non-controller| Workload
+    PodGroup -.->|spec.workloadRef| Workload
     Workload -->|ownerRef <br/> controller| Deployment
 ```
 
-- The `Workload` object has an ownerReference to the `Deployment` with `controller: true`.
-- The `PodGroup` object has a controller ownerReference to the `ReplicaSet` and a
-  non-controller ownerReference to the `Workload` for lifecycle management, matching the
-  Job pattern ([KEP-5547]).
-- The `Pod` object has an ownerReference to the `ReplicaSet` with `controller: true` and a
-  non-controller ownerReference to the `PodGroup` for lifecycle management. Pods also
-  reference their PodGroup through `spec.schedulingGroup.podGroupName`.
+- The `Workload` object has a controller ownerReference to the `Deployment` only when the
+  Deployment controller created it. In `managePodGroupOnly`, the `Workload` is owned by the
+  parent or the user, and the `PodGroup` is still owned by the `ReplicaSet`.
+- The `PodGroup` object has a controller ownerReference to the `ReplicaSet`.
+  Its logical relationship to the Workload is represented by
+  `spec.workloadRef`.
+- The `Pod` object has a controller ownerReference to the `ReplicaSet`.
+  Its logical relationship to the PodGroup is represented by
+  `spec.schedulingGroup.podGroupName`.
 
 By this ownership structure, garbage collection cascades correctly: deleting a Deployment
-removes its ReplicaSets, which in turn remove their Pods and trigger cleanup of their PodGroups
-through the ReplicaSet finalizer. The Workload is also removed through its Deployment
-ownerReference. The `podgroup-protection` finalizer on PodGroups ensures referencing pods drain
-before the PodGroup is deleted.
+removes its Workload and ReplicaSets. Standard garbage collection then removes the Pods and
+PodGroups owned by those ReplicaSets. The `podgroup-protection` finalizer on PodGroups ensures
+referencing pods drain before the PodGroup is deleted.
 
 #### Creation Ordering
 
@@ -519,8 +566,10 @@ For each scheduling-enabled ReplicaSet revision:
 
 1. **Deterministic naming.** The Workload is named `<deployment.Name>-<hash>` where the hash is
    derived from the Deployment UID, avoiding collisions when different controller types share a
-   namespace and name. The PodGroup is named `<deployment.Name>-<podTemplateHash>` (one per
-   ReplicaSet revision). Both naming patterns are stable across controller restarts.
+   namespace and name. Each ReplicaSet revision gets a PodGroup named
+   `<(truncated-if-needed)workload-name>-<(truncated-if-needed)podGroup-template-name>-<hash>`,
+   where the hash is derived from the ReplicaSet UID. Both naming patterns are stable across
+   controller restarts.
 
 2. **Pod-level injection.** The ReplicaSet controller sets
    `pod.spec.schedulingGroup.podGroupName` at pod creation time, not on the persisted ReplicaSet
@@ -533,11 +582,16 @@ For each scheduling-enabled ReplicaSet revision:
    derived from the replica count, defaulting to 1 at zero replicas.
 
 4. **ReplicaSet creation.** Create or update the ReplicaSet using the Deployment's pod template.
+   On a new ReplicaSet, the Deployment controller sets `scheduling.k8s.io/workload-name` and
+   `scheduling.k8s.io/group-template-name` to select the `PodGroupTemplate` (see
+   [Management Modes](#management-modes)).
 
 5. **PodGroup creation.** Before creating pods, the ReplicaSet controller calls
    `ensurePodGroupForReplicaSet` (get-or-create) to instantiate the ReplicaSet-owned PodGroup
-   from the Workload's sole PodGroupTemplate. If a PodGroup with the deterministic name
-   already exists and is not controlled by this ReplicaSet, the controller does not adopt
+   from the `PodGroupTemplate` selected by the ReplicaSet's annotations. If the `Workload` or the
+   named template is not found yet, the controller requeues the ReplicaSet and creates no new
+   pods, although it still deletes excess pods on scale-down. If a PodGroup with the deterministic
+   name already exists and is not controlled by this ReplicaSet, the controller does not adopt
    or wire Pods to it, logs the ownership conflict, and retries reconciliation. The resulting
    `gang.minCount` is inherited from
    the Workload template and does not necessarily match the ReplicaSet's desired replica count.
@@ -547,10 +601,8 @@ For each scheduling-enabled ReplicaSet revision:
    When the ReplicaSet scales positive again, the PodGroup is recreated
    before creating pods.
 
-7. **ReplicaSet deletion cleanup.** A scheduling-enabled ReplicaSet carries a controller-managed
-   cleanup finalizer. When the ReplicaSet is marked for deletion, the ReplicaSet controller requests
-   deletion of the PodGroup controlled by that ReplicaSet with the matching UID if present, then
-   removes the cleanup finalizer.
+7. **ReplicaSet deletion cleanup.** The PodGroup has a controller ownerReference to the
+   ReplicaSet, so standard garbage collection removes it when the ReplicaSet is deleted.
 
 #### workloadbuilder Integration
 
@@ -600,11 +652,71 @@ need HPA-driven scaling could leave `minCount` unset (`gang: {}`) so it auto-tra
      for Alpha.
    - **`spec.scheduling` with a pre-existing `schedulingGroup` is rejected.** If the pod template
      already sets `spec.schedulingGroup`, setting `spec.scheduling` is rejected at admission.
+   - **`spec.scheduling` with a delegation annotation is rejected.** `spec.scheduling` is
+     rejected when the Deployment carries `scheduling.k8s.io/workload-name` or
+     `scheduling.k8s.io/group-template-name`, because the external `Workload` is authoritative
+     and `spec.scheduling` would have no effect. This applies on create and on update, unless the
+     old object already had the combination.
+   - **Both delegation annotations are required together.** `scheduling.k8s.io/workload-name`
+     and `scheduling.k8s.io/group-template-name` must both be set to non-empty values once
+     either is present, on a Deployment and on a ReplicaSet.
+   - **Delegation annotations are immutable.** Those two annotations are immutable on a
+     Deployment and on a ReplicaSet after creation, so the management mode and the selected
+     template cannot change.
 3. **`workloadbuilder` semantic validation** owns the consistency rules that must stay identical
    to what the controller compiles. Validation builds the same `WorkloadItem` tree the controller
    does and calls `NewBuilder(...).Validate()`, running the builder's allow-list checks. In-tree
    it is constructed with `BuildOptions{DisableDeclarativeValidation: true}` because the
    API server already ran DV on the versioned building blocks.
+
+### Bring-your-own Workload and PodGroup
+
+**BYO Workload**
+
+A user can pre-create a `Workload` and select one of its templates by placing
+`scheduling.k8s.io/workload-name` and `scheduling.k8s.io/group-template-name` on the Deployment.
+The ReplicaSet controller finds the `Workload` by that name.
+
+```yaml
+apiVersion: scheduling.k8s.io/v1beta1
+kind: Workload
+metadata:
+  name: serving-template
+  namespace: serving
+spec:
+  podGroupTemplates:
+  - name: servers
+    schedulingPolicy:
+      gang:
+        minCount: 4
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: serving
+  namespace: serving
+  annotations:
+    scheduling.k8s.io/workload-name: serving-template
+    scheduling.k8s.io/group-template-name: servers
+spec:
+  replicas: 4
+  strategy:
+    type: Recreate
+  # ... selector and pod template omitted
+```
+
+The Deployment enters `managePodGroupOnly`. The Deployment controller creates no `Workload`, and
+the ReplicaSet controller creates only the runtime `PodGroup` for each ReplicaSet. Neither
+controller adds an ownerReference to the external `Workload`.
+
+This is not a new mechanism. This path and the delegated path both use [KEP-6089]'s
+downward-mapping annotations, the same way the Job controller does.
+
+**BYO PodGroup**
+
+A user or higher-level controller can instead manage the `PodGroup` and wire the pods to it by
+setting `spec.template.spec.schedulingGroup.podGroupName`. In this case the Deployment enters
+`manageNone`, and neither controller creates, mutates, or deletes the user's `PodGroup`.
 
 ### Test Plan
 
@@ -645,10 +757,9 @@ Tests to add:
   pods are created.
 - Delete the Deployment and verify the Workload and ReplicaSet-owned PodGroup are eventually
   garbage-collected.
-- Delete a scheduling-enabled ReplicaSet directly and verify the controller removes its cleanup
-  finalizer after requesting deletion of the PodGroup controlled by the ReplicaSet with the
-  matching UID. Repeat after disabling `WorkloadWithDeployment` and verify the ReplicaSet does not
-  remain stuck.
+- Delete a scheduling-enabled ReplicaSet directly and verify that its PodGroup is eventually
+  garbage-collected through its ReplicaSet ownerReference. Repeat with
+  `WorkloadWithDeployment` disabled.
 - Verify old PodGroups and template-backed ResourceClaims are released when old ReplicaSets reach
   zero.
 
@@ -713,11 +824,9 @@ Disabling the gate after scheduling-enabled Deployments already exist does not r
 Workload, PodGroup, or pod references. As described in the
 [OwnerReferences Relationship](#ownerreferences-relationship) section, the Workload carries a
 controller ownerReference to the Deployment and each PodGroup carries a controller ownerReference
-to its ReplicaSet and a non-controller ownerReference to its Workload. Standard garbage collection
-therefore removes these objects when all of their owners are deleted. While the gate is disabled,
-the ReplicaSet controller continues to process the cleanup finalizer on existing scheduling-enabled
-ReplicaSets. The controller requests deletion of the owned PodGroup if present before removing the
-ReplicaSet finalizer. Existing pods retain the scheduling-group reference they were created with.
+to its ReplicaSet. Standard garbage collection therefore removes these objects when their owners
+are deleted. While the gate is disabled, the controllers do not actively reconcile existing
+scheduling objects. Existing pods retain the scheduling-group reference they were created with.
 Re-enabling the gate allows the controllers to resume normal scheduling-object reconciliation.
 
 **Mixed-pod caveat.** Toggling the feature gate while a scheduling-enabled Deployment has running
@@ -763,11 +872,11 @@ unaffected. No scheduling objects are created unless the user explicitly sets th
 
 Yes. With the gate disabled on kube-apiserver, new requests that set `spec.scheduling` are
 rejected. With the gate disabled on kube-controller-manager, new scheduling objects are not
-created or reconciled. When an existing scheduling-enabled ReplicaSet is marked for deletion,
-either directly or by cascading garbage collection after its Deployment is deleted, the ReplicaSet
-controller requests deletion of its owned PodGroup if present before removing the cleanup finalizer.
-The Workload remains until the Deployment is deleted. See the **mixed-pod caveat** in the Upgrade
-Strategy section for the impact of disabling the gate while scheduling-enabled pods are running.
+created or reconciled. When an existing scheduling-enabled ReplicaSet is deleted, either directly
+or by cascading garbage collection after its Deployment is deleted, standard garbage collection
+removes its controller-owned PodGroup. The Workload remains until the Deployment is deleted. See
+the **mixed-pod caveat** in the Upgrade Strategy section for the impact of disabling the gate while
+scheduling-enabled pods are running.
 
 ###### What happens if we reenable the feature if it was previously rolled back?
 
@@ -942,28 +1051,6 @@ PodGroups per workload will likely require either CompositePodGroup or BYO Workl
 downward annotations. If CompositePodGroup support is needed for Deployments, it would be
 proposed as a separate KEP dependent on the `CompositePodGroup` API graduating in the
 `scheduling.k8s.io` API group.
-
-### BYO Workload and PodGroup
-
-Following the pattern established in the Job integration ([KEP-5547]), a higher-level controller
-or user may pre-create a `Workload` or `PodGroup` and expect the Deployment or ReplicaSet
-controller to discover and use it rather than creating its own. For example:
-
-- **BYO Workload:** A parent controller pre-creates a `Workload` whose `spec.controllerRef`
-  points to the Deployment. The Deployment controller discovers it and skips creating its own.
-  The parent propagates the `scheduling.k8s.io/group-template-name` downward annotation
-  ([KEP-6089]) onto the ReplicaSet so the ReplicaSet controller knows which PodGroupTemplate
-  to materialize PodGroups from.
-- **BYO PodGroup:** The user manages the PodGroup directly and wires pods to it via
-  `pod.spec.schedulingGroup.podGroupName` in the pod template. The controllers do not create
-  or own the PodGroup.
-
-In both cases the controllers treat the discovered object as the source of truth, do not take
-ownership, and do not mutate or delete it, matching the Job controller's behavior.
-
-For Alpha, the Deployment and ReplicaSet controllers only use objects they create and own.
-BYO discovery and delegation semantics would be designed in coordination with the Job
-controller's BYO implementation to ensure a consistent pattern across workload types.
 
 ## Drawbacks
 
