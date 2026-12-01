@@ -660,6 +660,7 @@ This section implements the Layer 1 contracts described in the Proposal. It form
 2. **Kubelet Restart Admission:** Currently, if a Kubelet is restarted on a machine whose hardware was reduced while offline, the Kubelet may blindly fail pod admission. We are shifting this to a graceful reconciliation and eviction model, whether the trigger is a restart or the live reconciliation loop.
 3. **Autoscaler Homogeneity:** Nodes within a single NodeGroup will no longer be guaranteed to have identical capacities, meaning the Autoscaler cannot blindly select any node as a provisioning template.
 4. **External Controller Caches:** Third-party operators that cache node sizes indefinitely will become stale. (This is an accepted operational constraint).
+5. **cAdvisor as Current Capacity:** Today, the capacity cAdvisor reports is both the node's upper bound and its current capacity. When `Node.Spec.ConfiguredCapacity` is set, it becomes the target, and cAdvisor's Physical Capacity is used only as the upper bound (a target above it is `Infeasible`) and to detect lost capacity (a drop below the applied capacity triggers Path B). With hypervisor-driven resize, Physical Capacity can stay above what the VM currently receives, so components must not treat cAdvisor's value as the node's current capacity.
 
 #### Layer 1 Pre-requisite Tests
 
