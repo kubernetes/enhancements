@@ -455,6 +455,9 @@ type KubeletConfiguration struct {
     // ... existing fields ...
 
     // CPUSetSourceFile is the path to a file listing the CPUs pods may use (e.g. "0-4").
+    // Needed when a node is resized without taking vCPUs offline (hypervisor-driven
+    // resize): all vCPUs stay online, so the root cpuset no longer says which CPUs pods
+    // should use, and only the provider knows that set. See 3.1 CPU Manager Synchronization.
     // When set, Kubelet uses this set instead of the root cpuset for /kubepods and QoS cgroups.
     // When unset, Kubelet uses the root cpuset (e.g. hotplug).
     // +optional
