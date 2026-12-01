@@ -97,6 +97,7 @@ tags, and then generate with `hack/update-toc.sh`.
     - [Story 4: Two actors, one answer](#story-4-two-actors-one-answer)
     - [Story 5: Custom workload controller as a consumer](#story-5-custom-workload-controller-as-a-consumer)
     - [Story 6: Zone-balanced scale-down](#story-6-zone-balanced-scale-down)
+    - [Story 7: The application knows which pods are idle](#story-7-the-application-knows-which-pods-are-idle)
   - [Notes/Constraints/Caveats (Optional)](#notesconstraintscaveats-optional)
   - [Risks and Mitigations](#risks-and-mitigations)
 - [Design Details](#design-details)
@@ -275,8 +276,14 @@ ecosystem:
   scale-in removes ([ai-dynamo/grove#971](https://github.com/ai-dynamo/grove/pull/971)),
   with the value set by a caller that knows which replica is cheapest
   to lose.
+- Agent Substrate runs a pool of warm worker pods as a Deployment and
+  is discussing writing the same annotation from its own controller, so
+  that a scale-down removes idle workers and not the ones running an
+  agent ([agent-substrate/substrate#198](https://github.com/agent-substrate/substrate/issues/198)).
+  Which worker is busy is recorded in the project's own store, not on
+  the pod, so no other controller can supply that opinion.
 
-Both are reasonable, and both want the same single number. Whoever
+All of these are reasonable, and all want the same single number. Whoever
 writes last wins, the other opinion is lost without any error, and
 nothing records who wrote the value. Every new writer or reader of the
 annotation makes this worse. With this KEP each actor writes its own
@@ -414,6 +421,19 @@ aggregation so I could implement the scale down logic myself.
 As an application owner, I spread a Deployment across zones. I want a
 controller to score the pods in the fullest zones, so scale-down keeps
 the zones even.
+
+#### Story 7: The application knows which pods are idle
+
+As the author of an agent runtime, I run a pool of warm worker pods as
+a Deployment behind an HPA. The HPA scales on the number of assigned
+workers, an external metric, so it has one number for the whole pool
+and cannot tell which worker is free. Which worker is running an agent
+is recorded in my own control plane, not on the pod. I want my
+controller to score the idle workers, so scale-down removes them and
+not a worker in the middle of a task. I do not want to replace the
+Deployment with a controller that owns the pods just to get this, and
+I do not want a node autoscaler to overwrite my scores
+([agent-substrate/substrate#198](https://github.com/agent-substrate/substrate/issues/198)).
 
 ### Notes/Constraints/Caveats (Optional)
 
