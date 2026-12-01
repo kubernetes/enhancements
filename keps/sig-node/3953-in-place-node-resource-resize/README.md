@@ -203,6 +203,7 @@ Without an API-driven trigger, cluster administrators have no safe way to coordi
 
 1. An external controller invokes the API (`Node.Spec.ConfiguredCapacity`) to reduce logical node capacity.
 2. The Kubelet actuates that reduction once running pods fit the new capacity (updates cgroups, updates `Node.Status`); otherwise it defers the reduction without evicting pods.
+   If the hardware is removed before the reduction is applied (Physical Capacity drops below the applied capacity), the Kubelet falls back to Path B and evicts pods that no longer fit.
 3. The external controller observes the Kubelet's completion signal (`CapacityConfigured: Accepted`).
 4. The external controller proceeds to physically remove hardware via the hypervisor.
 
