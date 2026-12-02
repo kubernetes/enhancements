@@ -25,11 +25,11 @@ stage: alpha
 
 # The most recent milestone for which work toward delivery of this KEP has been
 # done.
-latest-milestone: "v1.38"
+latest-milestone: "v1.39"
 
 # The milestone at which this feature was, or is targeted to be, at each stage.
 milestone:
-  alpha: "v1.38"
+  alpha: "v1.39"
 
 # The following PRR answers are required at alpha release
 feature-gates:
@@ -37,6 +37,7 @@ feature-gates:
     components:
       - kubelet
       - kube-controller-manager
+      - kube-apiserver
 disable-supported: true
 
 # The following PRR answers are required at beta release
