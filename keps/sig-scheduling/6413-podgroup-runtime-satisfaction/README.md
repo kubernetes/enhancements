@@ -276,11 +276,9 @@ checks in a window where the cache is briefly stale.
 staleness characteristics as pod status, and keep fail-closed behavior in
 consumers such as the PDB path.
 
-**An alpha condition on a GA API.** [KEP-4671] targets GA for `PodGroup`
-(`scheduling.k8s.io/v1`) in v1.38 ([kubernetes/enhancements#6349]). If that
-lands before this KEP's alpha in v1.39, this alpha adds a condition type to a
-GA API. Otherwise it adds one to the `v1beta1` API, which serves `PodGroup`
-today together with `v1alpha3`.
+**An alpha condition on a GA API.** `PodGroup` is served from `v1beta1` and
+`v1alpha3` in v1.38. [KEP-4671] now targets GA in v1.39, the release this KEP
+targets for alpha, so this alpha may add a condition type to a GA API.
 
 *Mitigation:* conditions are a `[]metav1.Condition` list with no enumeration
 of valid types, so this adds no schema change and no validation change. The
@@ -310,9 +308,8 @@ No schema change. `PodGroupStatus.Conditions` already exists. This KEP adds
 one known condition type and two reasons as Go constants next to the existing
 ones in each served version of the `PodGroup` API types
 (`staging/src/k8s.io/api/scheduling/v1beta1/types.go` and `v1alpha3` today,
-and `v1` once the GA planned for v1.38 lands), and documents them in the
-`Conditions` field
-comment, marked as alpha:
+and `v1` if the GA planned for v1.39 lands first), and documents them in the
+`Conditions` field comment, marked as alpha:
 
 ```go
 const (
@@ -742,6 +739,8 @@ transition writer.
 - 2026-11-15: references updated against kubernetes/kubernetes master after
   the v1.38 changes to `PodGroup` status handling, and PRR approval file
   added for alpha in v1.39.
+- 2026-12-02: `PodGroup` GA target updated to v1.39, and the alternative of a
+  condition that stays `True` recorded.
 
 ## Drawbacks
 
@@ -776,12 +775,24 @@ memory and event-handling cost that the scheduling path should not carry.
 
 **Make `PodGroupInitiallyScheduled` non-terminal.** This would answer the
 question with no new condition, but it breaks the documented contract of a
-field planned for GA in v1.38, changes the meaning of existing data, and loses
+field planned for GA in v1.39, changes the meaning of existing data, and loses
 the "did this group ever form" signal that controllers separately need.
+
+**Keep `PodGroupSatisfied` `True` after the first satisfaction.** A proposal in
+[kubernetes/kubernetes#136334] writes `False` with reason `NeverSatisfied`
+first, then keeps the condition `True` and reports the current state in the
+reason, `Healthy` or `Degraded`. It shows explicitly that a group has not
+formed yet, which this KEP reports by omitting the condition. But "has this
+group ever formed" is already `PodGroupInitiallyScheduled`, a consumer would
+have to read the reason to learn the current state, and `LastTransitionTime`
+would not move when a group degrades. `Healthy` also claims more than the
+scheduler observes. An explicit `False` before the group first forms could be
+added to this KEP's semantics without making `True` terminal. This is still
+under discussion there.
 
 **Expose the count without a condition, as a status field.** A
 `scheduledMembers` integer would be more precise than a boolean condition, but
-it is a schema change to an API planned for GA in v1.38, it invites write
+it is a schema change to an API planned for GA in v1.39, it invites write
 amplification on every count change rather than on transitions, and it does
 not fit the conventional way Kubernetes reports state. A condition carrying
 the count in its message was preferred; see [Open Questions](#open-questions).
@@ -900,7 +911,6 @@ identified consumer and is not proposed.
 [kubernetes/kubernetes#142269]: https://github.com/kubernetes/kubernetes/issues/142269
 [kubernetes/kubernetes#142330]: https://github.com/kubernetes/kubernetes/issues/142330
 [kubernetes/enhancements#5671]: https://github.com/kubernetes/enhancements/pull/5671
-[kubernetes/enhancements#6349]: https://github.com/kubernetes/enhancements/pull/6349
 [kubernetes/enhancements#6451]: https://github.com/kubernetes/enhancements/pull/6451
 [kubernetes-sigs/lws#979]: https://github.com/kubernetes-sigs/lws/pull/979
 [kubernetes-sigs/lws#1056]: https://github.com/kubernetes-sigs/lws/issues/1056
