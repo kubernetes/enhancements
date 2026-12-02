@@ -715,6 +715,7 @@ type ExtraNodeAllocatableResource struct {
             capacity:
               requests:
                 "dra.example.com/cores": "2"
+                "dra.example.com/memory": "8Gi"
     ---
     # Pod
     apiVersion: v1
@@ -737,11 +738,14 @@ type ExtraNodeAllocatableResource struct {
       - containerName: ""
         requests:
           cpu: "4" # Derived from consumed pool cores (2 cores * multiplier 2)
+          memory: "8Gi" # Derived from consumed pool memory (8Gi * multiplier 1)
         limits:
           cpu: "4"
+          memory: "8Gi"
       - containerName: app
         limits:
           cpu: "4"
+          memory: "8Gi"
   ```
 
 3.  Accelerator with Node Allocatable Resource Overhead Shared Across Multiple Containers
@@ -843,6 +847,7 @@ type ExtraNodeAllocatableResource struct {
         attributes:
           dra.example.com/type: numa
           dra.example.com/numaID: "0"
+        allowMultipleAllocations: true
         capacity:
           "dra.example.com/cpu": "16"
         consumesCounters:
@@ -860,6 +865,7 @@ type ExtraNodeAllocatableResource struct {
           dra.example.com/type: l3cache
           dra.example.com/numaID: "0"
           dra.example.com/l3ID: "0"
+        allowMultipleAllocations: true
         capacity:
           "dra.example.com/cpu": "8" # L3 cache drawing 8 CPUs
         consumesCounters:
@@ -876,6 +882,7 @@ type ExtraNodeAllocatableResource struct {
           dra.example.com/type: l3cache
           dra.example.com/numaID: "0"
           dra.example.com/l3ID: "1"
+        allowMultipleAllocations: true
         capacity:
           "dra.example.com/cpu": "8"
         consumesCounters:
@@ -1013,7 +1020,7 @@ can contribute additional node allocatable footprints on a pod. To support this,
     This enables multiple plugins to incrementally append or read a pod's additional node allocatable resources for each candidate node.
 2.  Each plugin that contributes or checks node allocatable resources in the `Filter` stage must evaluate the entire resource footprint computed so far (by reading other plugins contributions from `CycleState`).
     This ensures that the last plugin to run in the chain always validates the complete footprint regardless of plugin execution order.
-3.  `NodeResourcesFit` plugin will remain the single owner for scoring and would also be the single writer that patches the pod status (`pod.status.extraNodeAllocatableResources`) during `PreBind`.
+3.  `NodeResourcesFit` plugin will remain the single owner for scoring. Each plugin that adds extra node allocatable resources patches the pod status (`pod.status.extraNodeAllocatableResources`) during `PreBind`, with its own entries added to the ones that earlier plugins persisted.
 
 For the DRA node allocatable case, the scheduling stages work as follows:
 
@@ -1073,17 +1080,14 @@ For the DRA node allocatable case, the scheduling stages work as follows:
     *   The pod's overall resource footprint is natively computed via `PodInfo.CalculateResource()` (`pkg/scheduler/framework/types.go`), which 
         sums standard requests and allocations from `pod.status.extraNodeAllocatableResources`. This is added to `nodeInfo.Requested`.
 
-5.  **PreBind Stage:** This stage performs actions right before the pod is bound to the node. `NodeResourcesFit` implements `PreBind` (and `Unreserve`) 
+5.  **PreBind Stage:** This stage performs actions right before the pod is bound to the node. `DynamicResources.PreBind` is updated
     to read the selected node's resolved node allocatable allocations from `CycleState` and patch `pod.status.extraNodeAllocatableResources` 
     which is evaluated by `ResourceQuota` admission in `kube-apiserver`—see [Enforcement for Incoming Pods with DRA Claims](#enforcement-for-incoming-pods-with-dra-claims) 
     and consumed by Kubelet during [pod admission](#kubelet-admission-control) and [cgroup enforcement](#cgroup-enforcement). 
-    The `DynamicResources` calls `bindClaim` to update `ResourceClaim.Status` with the allocated devices and reservation.
-    -   If `NodeResourcesFit` runs before the `DynamicResources` plugin (the default order), `NodeResourcesFit.PreBind` patches `pod.status.extraNodeAllocatableResources` first. 
-        If quota is exceeded, `PreBind` fails and `ResourceClaim` is not reserved. If `NodeResourcesFit.PreBind` succeeds and `DynamicResources.PreBind` (or `Bind`) fails subsequently, 
-        `NodeResourcesFit.Unreserve` clears `pod.status.extraNodeAllocatableResources` to release the quota.
-    -   If `NodeResourcesFit` runs after the `DynamicResources` plugin, `DynamicResources.PreBind` (`bindClaim`) runs first, followed by `NodeResourcesFit.PreBind` patching 
-        `pod.status.extraNodeAllocatableResources`. If `NodeResourcesFit.PreBind` fails (e.g., on quota rejection), the scheduler runs `Unreserve`, where 
-        `DynamicResources.Unreserve` removes the claim reservation (`ReservedFor`) and reverts the claim allocation.
+    It does this before it calls `bindClaim` to update `ResourceClaim.Status` with the allocated devices and reservation.
+    -   If quota is exceeded, the status patch is rejected and `PreBind` fails before any claim allocation or reservation is written.
+    -   If `bindClaim` or `Bind` fails afterwards, `Unreserve` does not clear `pod.status.extraNodeAllocatableResources`, because the pod can be bound even when `Bind` reports a failure.
+        The scheduler ignores the entries of an unbound pod, and the next scheduling attempt replaces or clears them.
 
 6.  **Bind Stage:** This stage executes asynchronously after the main scheduling cycle has decided on a node. The scheduler
     listens for pod `Update` events, and transitions the pod from the "assumed" state to "bound" if the bind process
@@ -1659,7 +1663,7 @@ A pod defines explicit Pod Level Resources, two regular containers share a DRA c
 # Pod Spec
 spec:
   resources:
-    requests: { cpu: "8", memory: "8Gi" }
+    requests: { cpu: "11", memory: "11Gi" }
     limits: { cpu: "15", memory: "15Gi" }
   containers:
   - name: c1
@@ -1693,7 +1697,7 @@ status:
 ```
 
 * **Pod Level Cgroup**:
-  * `cpu.weight` (CPU Shares): Set based on explicit pod request - **8**.
+  * `cpu.weight` (CPU Shares): Set based on explicit pod request - **11**.
   * `cpu.max` (CPU Quota): Set based on explicit pod limit - **15 CPUs**.
   * `memory.max` (Memory Limit): Set based on explicit pod limit - **15 GiB**.
 * **Container Level Cgroup**:
@@ -2043,16 +2047,16 @@ exact footprint depends on the selected node and its `ResourceSlice` definitions
 (Pods with explicit pod-level resources in `pod.spec.resources` are charged their full declared budget at creation, and the scheduler validates during 
 `Filter` that container requests plus the DRA footprint fit within that budget.)
 
-For pods without pod-level resources covering the resource, quota is evaluated during `PreBind` when `NodeResourcesFit.PreBind` patches `pod.status.extraNodeAllocatableResources`.
+For pods without pod-level resources covering the resource, quota is evaluated during `PreBind` when `DynamicResources.PreBind` patches `pod.status.extraNodeAllocatableResources`.
 *   **`ResourceQuota` Admission on `pod/status`:** The `ResourceQuota` admission plugin in `kube-apiserver` currently skips `status` subresources. This would be updated to evaluate
     `pod/status` updates that modify `extraNodeAllocatableResources` to a non-empty value.
-*   **On Quota Rejection:** If the status patch exceeds namespace quota, `kube-apiserver` rejects the patch. `NodeResourcesFit.PreBind` returns an error and
-   `PreBind` aborts before `DynamicResources.PreBind` runs (in the default plugin order), so no claim allocation is written to etcd. The scheduler calls `Unreserve`, 
+*   **On Quota Rejection:** If the status patch exceeds namespace quota, `kube-apiserver` rejects the patch. `DynamicResources.PreBind` returns an error
+    before it calls `bindClaim`, so no claim allocation is written to etcd. The scheduler calls `Unreserve`,
     clears the assumed pod from cache, and moves the `Pending` pod to the exponential backoff queue to retry until quota is freed or the pod is deleted. 
     The non-spec additional node resources like DRA device capacity remain free for other pods to consume, while the `pod.spec` resources already charged 
     to quota at pod admission remain consumed, just like any other unscheduled pod in the scheduler queue.
 *   **On Quota Success:** `ResourceQuota` usage is updated in the API server, and `DynamicResources.PreBind` proceeds with `bindClaim` to allocate and reserve the claim before binding the pod.
-    If `DynamicResources.PreBind` or `Bind` fails subsequently, `NodeResourcesFit.Unreserve` clears `pod.status.extraNodeAllocatableResources` (`[]`), releasing the quota.
+    If `bindClaim` or `Bind` fails subsequently, the entries stay in the pod status and remain charged to quota until the next scheduling attempt replaces or clears them.
 
 Because the scheduler's `Filter` stage does not consider quota, a pod in a namespace that is out of quota 
 still goes through node selection before evaluation in `PreBind` on each backoff retry (exponential backoff 
@@ -2413,9 +2417,8 @@ Unit tests will be added for all new and modified logic within the `kube-schedul
         auxiliary overheads).
     -   Verify that inter-pod sharing of Mapped device claims is correctly blocked during the Filter stage,
         while inter-pod sharing of Overhead claims is permitted.
-    -   Validating that `NodeResourcesFit.PreBind` patches `pod.status.extraNodeAllocatableResources` before `DynamicResources.PreBind` (`bindClaim`) runs, and that `NodeResourcesFit.Unreserve` clears it if a subsequent `PreBind` or `Bind` step fails.
-    -   Verify the scheduler-assigned claim name for extended resources backed by DRA is recorded in the status patch and the
-        claim is created with the same name only after the patch is accepted; a rejected patch creates nothing.
+    -   Validating that `DynamicResources.PreBind` patches `pod.status.extraNodeAllocatableResources` before `bindClaim` runs, and that entries left in the pod status by a failed attempt are replaced or cleared by the next attempt.
+    -   Verify that for extended resources backed by DRA, the scheduler-created claim and the node allocatable resources are recorded in a single status patch.
     -   Verify admin access results contribute no footprint and no status entry.
 -   Scheduler Scoring (`NodeResourcesFit`, `NodeResourcesBalancedAllocation`):
     -   Verify scoring includes the DRA node allocatable footprint of the pod being scored and of existing pods on the node.
@@ -2540,7 +2543,7 @@ Alpha:
 -   Verify that Kubelet enforces correct cgroup settings and OOM score adjustments for CPU, memory, and HugePages.
 
 Beta:
--   Verify that a pod requesting DRA node allocatable resources exceeding namespace quota is rejected at `PreBind` (`NodeResourcesFit` plugin) in a running cluster.
+-   Verify that a pod requesting DRA node allocatable resources exceeding namespace quota is rejected at `PreBind` (`DynamicResources` plugin) in a running cluster.
 -   Verify Kubelet integration with Memory QoS and eviction under resource pressure.
 -   Verify HPA scaling based on pod resource requests that include DRA node allocatable resources.
 
@@ -2820,8 +2823,8 @@ Pick one more of these and delete the rest.
 
 - [x] Metrics
   - Metric names:
-    - `scheduler_plugin_execution_duration_seconds{plugin="DynamicResources", extension_point="Filter"}`
-    - `scheduler_plugin_execution_duration_seconds{plugin="NodeResourcesFit", extension_point="Filter"|"Score"|"PreBind"}`
+    - `scheduler_plugin_execution_duration_seconds{plugin="DynamicResources", extension_point="Filter"|"PreBind"}`
+    - `scheduler_plugin_execution_duration_seconds{plugin="NodeResourcesFit", extension_point="Filter"|"Score"}`
     - `scheduler_unschedulable_pods{plugin="DynamicResources"|"NodeResourcesFit"}`
     - `scheduler_pending_pods`
     - `kubelet_admission_rejections_total`
@@ -3009,9 +3012,9 @@ See https://github.com/kubernetes/enhancements/tree/master/keps/sig-node/4381-dr
   - Testing: Scheduler unit tests for fail-closed sharing validation.
 
 - [Pod pending at PreBind due to namespace ResourceQuota exhaustion]
-  - Detection: Pod status remains `Pending`; `scheduler_pending_pods{queue="backoff"}` and `scheduler_plugin_execution_duration_seconds{plugin="NodeResourcesFit", extension_point="PreBind", status="Error"}` rise; pod events report `FailedScheduling` with `exceeded quota`.
+  - Detection: Pod status remains `Pending`; `scheduler_pending_pods{queue="backoff"}` and `scheduler_plugin_execution_duration_seconds{plugin="DynamicResources", extension_point="PreBind", status="Error"}` rise; pod events report `FailedScheduling` with `exceeded quota`.
   - Mitigations: Increase the namespace `ResourceQuota` or reduce claim requested quantities.
-  - Diagnostics: Scheduler logs at `-v=5` show the quota rejection error on the status patch in `NodeResourcesFit`.
+  - Diagnostics: Scheduler logs at `-v=5` show the quota rejection error on the status patch in `DynamicResources`.
   - Testing: Integration tests covering `PreBind` quota rejection.
 
 ###### What steps should be taken if SLOs are not being met to determine the problem?
