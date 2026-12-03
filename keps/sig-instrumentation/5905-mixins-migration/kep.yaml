@@ -3,7 +3,7 @@ kep-number: 5905
 authors:
   - "@rexagod"
 owning-sig: sig-instrumentation
-status: implementable # Jumping over "provisional" here, due to the KEP's straightforward nature
+status: implemented
 creation-date: 2026-02-09
 reviewers:
   - "@dgrisonnet"
