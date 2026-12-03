@@ -391,9 +391,12 @@ Specific risks and mitigations:
 - Disk consumption. Large checkpoint artifacts can consume significant disk space. Size depends
   on the container root filesystem writable layer, the memory usage of running processes at the
   time of checkpointing, and any applied data compression, making precise estimation in advance
-  difficult. Checkpoint retention and deletion mechanisms and appropriate storage limits must be
-  configured in advance to prevent node disk pressure. A dedicated checkpoint lifecycle
-  management enhancement is planned.
+  difficult. This risk applies to both capture and restore staging: runtimes that unpack or
+  import checkpoint archives into their global content or image store during `RestorePod` can
+  still exhaust runtime root storage even when capture stays bounded under `output_path`.
+  Checkpoint retention and deletion mechanisms, bounded capture/restore staging storage, and
+  appropriate storage limits must be configured in advance to prevent node disk pressure. A
+  dedicated checkpoint lifecycle management enhancement is planned.
 
 - Denial of service via excessive checkpointing. Unrestricted checkpoint operations can exhaust
   node disk space. This risk also applies to the existing container-level checkpoint API. For
@@ -2099,9 +2102,12 @@ This functionality relies on checkpoint/restore mechanisms provided by low-level
 container runtimes such as `runc`, `crun`, `youki`, or secure sandbox container runtimes
 such as `gVisor`. These OCI container runtimes require [CRIU](https://criu.org/Main_Page)
 (Checkpoint/Restore In Userspace) to be installed, while `gVisor` provides its own internal
-checkpoint/restore implementation. In addition, there are some workload-specific dependencies,
-such as the [cuda-checkpoint](https://github.com/NVIDIA/cuda-checkpoint) utility required to
-support workloads running on NVIDIA GPUs.
+checkpoint/restore implementation. On CRIU-based nodes, host netfilter helper utilities
+(`iptables-restore` and `ip6tables-restore`) are also required for Pod network-namespace
+checkpoint/restore even when `criu check` succeeds. In addition, there are some
+workload-specific dependencies, such as the
+[cuda-checkpoint](https://github.com/NVIDIA/cuda-checkpoint) utility required to support
+workloads running on NVIDIA GPUs.
 
 ###### Does this feature depend on any specific services running in the cluster?
 
