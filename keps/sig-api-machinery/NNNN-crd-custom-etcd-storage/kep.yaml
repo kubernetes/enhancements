@@ -1,0 +1,24 @@
+title: Named Etcd Storage Pools and CRD Storage Binding
+kep-number: NNNN
+authors:
+  - "@jpbetz"
+owning-sig: sig-api-machinery
+participating-sigs:
+  - sig-etcd
+status: provisional
+creation-date: 2026-12-04
+reviewers:
+  - TBD
+approvers:
+  - TBD
+stage: alpha
+latest-milestone: "TBD"
+milestone:
+  alpha: "TBD"
+feature-gates:
+  - name: CustomResourceStoragePools
+    components:
+      - kube-apiserver
+disable-supported: true
+metrics:
+  - apiserver_storage_pool_healthy
