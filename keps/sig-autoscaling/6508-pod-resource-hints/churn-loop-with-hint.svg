@@ -1,0 +1,64 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="800" height="240" viewBox="0 0 800 240" font-family="Helvetica, Arial, sans-serif">
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#555"/>
+    </marker>
+  </defs>
+  <rect width="800" height="240" fill="#fff"/>
+
+  <style>
+    .title { font-size: 18px; font-weight: bold; fill: #222; }
+    .label { font-size: 12.5px; fill: #222; text-anchor: middle; }
+    .cap { font-size: 11px; fill: #666; text-anchor: middle; }
+    .node { fill: #fff; stroke: #222; stroke-width: 1.5; }
+    .bad { fill: #fff; stroke: #D93025; stroke-width: 2; }
+    .pod { fill: #F0993A; }
+    .sim { fill: #F0993A; opacity: 0.45; }
+    .hint { fill: #F0993A; fill-opacity: 0.2; stroke: #F0993A; stroke-width: 1.5; stroke-dasharray: 5 3; }
+    .flow { stroke: #555; stroke-width: 1.5; fill: none; marker-end: url(#arrow); }
+  </style>
+
+  <!-- ===== Solution ===== -->
+  <text class="title" x="20" y="28">With a replacement hint</text>
+
+  <!-- S1 cx=105 -->
+  <text class="label" x="105" y="60">Pod starts boosted:</text>
+  <text class="label" x="105" y="76">3 CPU on a 4 CPU node</text>
+  <rect class="node" x="25" y="103" width="160" height="70"/>
+  <rect class="pod" x="25" y="123" width="120" height="50"/>
+  <text class="cap" x="105" y="190">4 CPU node</text>
+  <path class="flow" d="M190,138 L215,138"/>
+
+  <!-- S2 cx=300 -->
+  <text class="label" x="300" y="60">Pod autoscaler shrinks it</text>
+  <text class="label" x="300" y="76">to 500m and writes</text>
+  <text class="label" x="300" y="92">replacement: 3 CPU</text>
+  <rect class="node" x="220" y="103" width="160" height="70"/>
+  <rect class="hint" x="220" y="123" width="120" height="50"/>
+  <rect class="pod" x="220" y="123" width="20" height="50"/>
+  <text class="cap" x="300" y="190">4 CPU node</text>
+  <path class="flow" d="M385,138 L410,138"/>
+
+  <!-- S3 cx=495 -->
+  <text class="label" x="495" y="60">Node autoscaler simulates</text>
+  <text class="label" x="495" y="76">with the hint: 3 CPU does</text>
+  <text class="label" x="495" y="92">not fit on a 2 CPU node</text>
+  <rect class="node" x="435" y="103" width="80" height="70" stroke-dasharray="5 3"/>
+  <rect class="hint" x="435" y="123" width="120" height="50"/>
+  <rect x="435" y="103" width="80" height="70" fill="none" stroke="#D93025" stroke-width="2" stroke-dasharray="5 3"/>
+  <text class="cap" x="475" y="190">2 CPU node (simulated)</text>
+  <path class="flow" d="M565,138 L605,138"/>
+
+  <!-- S4 cx=690 -->
+  <text class="label" x="690" y="60">Pod stays where it is.</text>
+  <text class="label" x="690" y="76">No eviction, no churn.</text>
+  <rect class="node" x="610" y="103" width="160" height="70"/>
+  <rect class="hint" x="610" y="123" width="120" height="50"/>
+  <rect class="pod" x="610" y="123" width="20" height="50"/>
+  <text class="cap" x="690" y="190">4 CPU node</text>
+
+  <rect class="pod" x="25" y="214" width="16" height="12"/>
+  <text x="48" y="224" font-size="11" fill="#444">pod's current requests</text>
+  <rect class="hint" x="200" y="214" width="16" height="12"/>
+  <text x="223" y="224" font-size="11" fill="#444">replacement hint</text>
+</svg>
