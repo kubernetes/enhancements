@@ -113,7 +113,7 @@ Items marked with (R) are required *prior to targeting to a milestone / release*
 - [X] (R) KEP approvers have approved the KEP status as `implementable`
 - [X] (R) Design details are appropriately documented
 - [X] (R) Test plan is in place, giving consideration to SIG Architecture and SIG Testing input (including test refactors)
-  - [ ] e2e Tests for all Beta API Operations (endpoints)
+  - [X] e2e Tests for all Beta API Operations (endpoints)
   - [ ] (R) Ensure GA e2e tests meet requirements for [Conformance Tests](https://github.com/kubernetes/community/blob/master/contributors/devel/sig-architecture/conformance-tests.md)
   - [ ] (R) Minimum Two Week Window for GA e2e tests to prove flake free
 - [X] (R) Graduation criteria is in place
@@ -290,12 +290,13 @@ coordinated start and collective preemption fate-sharing.
 To ensure cluster stability, control-plane reliability, and to prevent excessive scheduling
 complexity under nested hierarchies, we introduce explicit structural limits on the workload
 group-template hierarchy:
-* **Maximum Nesting Depth:** The group-template hierarchy supports a maximum depth of **4 levels**.
+* **Maximum Nesting Depth:** The group-template hierarchy supports a maximum depth of **5 levels**
+  (initially 4 levels in Alpha, increased to 5 levels in Beta).
 * **List Cappings:** The new `CompositePodGroupTemplates` list is strictly capped at **8 items**
   (aligning with the pre-existing cap on the `PodGroupTemplates` list).
 
 These constraints are introduced upfront starting from the **Alpha** phase for strategic API safety.
-While analyzing current and planned distributed use cases suggests that a depth of 4 levels and a
+While analyzing current and planned distributed use cases suggests that a depth of 5 levels and a
 branching factor of 8 are more than sufficient, these limits can be easily increased in future
 releases if new requirements emerge. 
 
@@ -326,7 +327,7 @@ or cyclic configurations (such as cyclic parent references, excessive nesting de
 diverging priorities) that cannot be reliably prevented by API admission.
 
 *Mitigation:* The static template definition within `Workload` will enforce unique names and
-a depth limit of 4 levels at admission time. In the runtime group hierarchy,
+a depth limit of 5 levels at admission time. In the runtime group hierarchy,
 `kube-scheduler` will detect invalid states (such as cycles, excessive depth, or priority
 divergence) during the scheduling cycle, immediately mark the affected groups as invalid via
 status Conditions, and skip scheduling their constituent Pods to maintain cluster stability
@@ -448,7 +449,8 @@ type WorkloadSpec struct {
 	// ... existing fields ...
 
 	// CompositePodGroupTemplates is the list of CompositePodGroup templates that make up the Workload.
-	// The maximum number of templates is 8. This field is immutable.
+	// The maximum number of templates is 8. Templates cannot be added or removed after the workload is created.
+	// Existing templates may still be updated where their individual fields allow it.
 	// Exactly one of CompositePodGroupTemplates and PodGroupTemplates must be set.
 	//
 	// This field is used only when the CompositePodGroup feature gate is enabled.
@@ -459,11 +461,12 @@ type WorkloadSpec struct {
 	// +listMapKey=name
 	// +k8s:ifDisabled("CompositePodGroup")=+k8s:forbidden
 	// +k8s:ifEnabled("CompositePodGroup")=+k8s:optional
-	// +k8s:ifEnabled("CompositePodGroup")=+k8s:unionMember
-	// +k8s:ifEnabled("CompositePodGroup")=+k8s:listType=map
-	// +k8s:ifEnabled("CompositePodGroup")=+k8s:listMapKey=name
-	// +k8s:ifEnabled("CompositePodGroup")=+k8s:maxItems=8
-	// +k8s:ifEnabled("CompositePodGroup")=+k8s:immutable
+	// +k8s:unionMember
+	// +k8s:listType=map
+	// +k8s:listMapKey=name
+	// +k8s:maxItems=8
+	// +k8s:update=NoAddItem
+	// +k8s:update=NoRemoveItem
 	CompositePodGroupTemplates []CompositePodGroupTemplate
 }
 ```
@@ -479,7 +482,6 @@ template definitions for the children groups - which can be either
 type CompositePodGroupTemplate struct {
 	// Name is a unique identifier for the CompositePodGroupTemplate within the Workload.
 	// It must be a DNS label. This field is required.
-	// This field is immutable.
 	//
 	// +required
 	// +k8s:required
@@ -487,24 +489,12 @@ type CompositePodGroupTemplate struct {
 	Name string
 
 	// ...
-	// ... scheduling policy, disruption and constraints-related fields ...
+	// ... scheduling policy, constraints, disruption mode, priority and preemptionPolicy fields ...
 	// ...
 
-	// CompositePodGroupTemplates is the list of templates for children CompositePodGroups.
-	// The maximum number of templates is 8. This field is immutable.
-	//
-	// +optional
-	// +listType=map
-	// +listMapKey=name
-	// +k8s:optional
-	// +k8s:listType=map
-	// +k8s:listMapKey=name
-	// +k8s:maxItems=8
-	// +k8s:immutable
-	CompositePodGroupTemplates []CompositePodGroupTemplate
-
 	// PodGroupTemplates is the list of templates for children PodGroups.
-	// The maximum number of templates is 8. This field is immutable.
+	// The maximum number of templates is 8. At least one entry in CompositePodGroupTemplates
+	// or PodGroupTemplates must be set.
 	//
 	// +optional
 	// +listType=map
@@ -513,8 +503,24 @@ type CompositePodGroupTemplate struct {
 	// +k8s:listType=map
 	// +k8s:listMapKey=name
 	// +k8s:maxItems=8
-	// +k8s:immutable
+	// +k8s:update=NoAddItem
+	// +k8s:update=NoRemoveItem
 	PodGroupTemplates []PodGroupTemplate
+
+	// CompositePodGroupTemplates is the list of templates for children CompositePodGroups.
+	// The maximum number of templates is 8. At least one entry in CompositePodGroupTemplates
+	// or PodGroupTemplates must be set.
+	//
+	// +optional
+	// +listType=map
+	// +listMapKey=name
+	// +k8s:optional
+	// +k8s:listType=map
+	// +k8s:listMapKey=name
+	// +k8s:maxItems=8
+	// +k8s:update=NoAddItem
+	// +k8s:update=NoRemoveItem
+	CompositePodGroupTemplates []CompositePodGroupTemplate
 }
 ```
 
@@ -559,10 +565,9 @@ type PodGroupSpec struct {
 	// +optional
 	// +k8s:ifDisabled(CompositePodGroup)=+k8s:forbidden
 	// +k8s:ifEnabled(CompositePodGroup)=+k8s:optional
-	// +k8s:ifEnabled(CompositePodGroup)=+k8s:immutable
-	// +k8s:ifEnabled(CompositePodGroup)=+k8s:format=k8s-long-name
-	// +k8s:ifEnabled(CompositePodGroup)=+k8s:dependentRequired("workloadRef")
-  
+	// +k8s:immutable
+	// +k8s:format=k8s-long-name
+	// +k8s:beta(since: "1.38")=+k8s:dependentRequired("workloadRef")
 	ParentCompositePodGroupName *string `json:"parentCompositePodGroupName"`
 }
 ```
@@ -680,24 +685,18 @@ type CompositePodGroupSpec struct {
 
 	// SchedulingPolicy defines the scheduling policy for this instance of the CompositePodGroup.
 	// Controllers are expected to fill this field by copying it from a CompositePodGroupTemplate.
-	// This field is immutable.
 	//
 	// +required
-	// +k8s:required
-	// +k8s:immutable
 	SchedulingPolicy CompositePodGroupSchedulingPolicy
 
 	// SchedulingConstraints defines optional scheduling constraints (e.g. topology) for this
 	// CompositePodGroup.
 	// Controllers are expected to fill this field by copying it from a CompositePodGroupTemplate.
 	// This field is immutable.
-	// This field is only available when the TopologyAwareWorkloadScheduling feature gate is enabled.
 	//
-	// +featureGate=TopologyAwareWorkloadScheduling
 	// +optional
-	// +k8s:ifDisabled(TopologyAwareWorkloadScheduling)=+k8s:forbidden
-	// +k8s:ifEnabled(TopologyAwareWorkloadScheduling)=+k8s:optional
-	// +k8s:ifEnabled(TopologyAwareWorkloadScheduling)=+k8s:immutable
+	// +k8s:optional
+	// +k8s:immutable
 	SchedulingConstraints *CompositePodGroupSchedulingConstraints
 
 	// DisruptionMode defines the mode in which a given CompositePodGroup can be disrupted.
@@ -733,8 +732,18 @@ type CompositePodGroupSpec struct {
 	// +optional
 	// +k8s:optional
 	// +k8s:immutable
-	// +k8s:maximum=1000000000 # HighestUserDefinablePriority
 	Priority *int32
+
+	// PreemptionPolicy is the Policy for preempting pods/podgroups with lower priority.
+	// One of Never, PreemptLowerPriority. Defaults to PreemptLowerPriority if unset.
+	// When Priority Admission Controller is enabled, it populates this field from PriorityClassName,
+	// and defaults to PreemptLowerPriority if value is unset in PriorityClass.
+	// This field is immutable.
+	//
+	// +optional
+	// +k8s:optional
+	// +k8s:immutable
+	PreemptionPolicy *PreemptionPolicy
 }
 ```
 
@@ -761,41 +770,50 @@ scheduling unit (`Gang`).
 ```go
 // CompositePodGroupSchedulingPolicy defines the scheduling configuration for a CompositePodGroup.
 // Exactly one policy must be set.
+// The policy is chosen at creation time by setting either the Basic or Gang field.
+// The CompositePodGroup may not change policy after creation. Fields within chosen policy may be updated
+// after creation when their individual fields allow it.
 // +union
 type CompositePodGroupSchedulingPolicy struct {
 	// Basic specifies that the groups of this composite group should be scheduled independently.
+	// Setting this field at group creation time opts this group to basic scheduling; this field cannot be changed afterward.
 	//
 	// +optional
 	// +k8s:optional
+	// +k8s:immutable
 	// +k8s:unionMember
-	Basic *BasicGroupSchedulingPolicy
+	Basic *CompositeBasicSchedulingPolicy
 
 	// Gang specifies that the groups of this composite group should be scheduled using
-	// all-or-nothing semantics.
+	// all-or-nothing semantics. Setting this field at group creation time
+	// opts this group to gang scheduling; this field cannot be set or unset afterward.
+	// The minGroupCount field within Gang scheduling policy remains mutable after group creation.
 	//
 	// +optional
 	// +k8s:optional
 	// +k8s:unionMember
-	Gang *GangGroupSchedulingPolicy
+	// +k8s:update=NoSet
+	// +k8s:update=NoUnset
+	Gang *CompositeGangSchedulingPolicy
 }
 
-// BasicGroupSchedulingPolicy indicates that the groups belonging to the composite group
+// CompositeBasicSchedulingPolicy indicates that the groups belonging to the composite group
 // should be scheduled independently.
-type BasicGroupSchedulingPolicy struct {
-	// This is intentionally empty. Its presence indicates that the basic
+type CompositeBasicSchedulingPolicy struct {
+	// This is intentionally empty. Its presence indicates that the basic group
 	// scheduling policy should be applied. In the future, new fields may appear,
 	// describing such constraints on a composite pod group level without
 	// "all or nothing" (gang) scheduling.
 }
 
-// GangGroupSchedulingPolicy indicates that the groups belonging to the composite group
+// CompositeGangSchedulingPolicy indicates that the groups belonging to the composite group
 // should be scheduled using all-or-nothing semantics.
-type GangGroupSchedulingPolicy struct {
+type CompositeGangSchedulingPolicy struct {
 	// MinGroupCount is the minimum number of child groups that must be schedulable
 	// or scheduled at the same time for the scheduler to admit the entire group.
-	// It must be a positive integer.
+	// It must be a positive integer. This field is mutable to support workload scaling.
 	//
-	// +optional
+	// +required
 	// +k8s:required
 	// +k8s:minimum=1
 	MinGroupCount int32
@@ -880,27 +898,27 @@ contains child groups configured with the `Single` disruption mode (allowing the
 individual elements to be preempted independently), the expected behavior is highly
 ambiguous. 
 
-To ensure deterministic preemption and eviction behavior, the API will enforce the following
-structural restrictions on the Workload level API for the Alpha release:
+To ensure deterministic preemption and eviction behavior, the API enforces the following
+structural restrictions on `Workload` templates as well as `PodGroup` and `CompositePodGroup` objects:
 
 *   A `CompositePodGroupTemplate` configured with the `All` disruption mode can only have
-children groups (nested `CompositePodGroupTemplates` or leaf `PodGroupTemplates`) that are also
-configured with the
-`All` disruption mode.
+    children groups (nested `CompositePodGroupTemplates` or leaf `PodGroupTemplates`) that are also
+    configured with the `All` disruption mode.
 *   A `CompositePodGroupTemplate` configured with the `Single` disruption mode can have children
-groups configured with either the `Single` or `All` disruption modes.
+    groups configured with either the `Single` or `All` disruption modes.
+*   A template or runtime group (`PodGroup`, `CompositePodGroup`, `PodGroupTemplate`, or
+    `CompositePodGroupTemplate`) with a non-`gang` scheduling policy (i.e., `Basic`) cannot use
+    the `All` disruption mode.
 
-Runtime structure validation and more complex configurations will be considered for Beta and
-future releases once concrete production use-cases and community feedback are established.
-
-The `Priority` and the `PriorityClassName` fields are resolved in the exact same
+The `Priority`, `PriorityClassName`, and `PreemptionPolicy` fields are resolved in the exact same
 way as they already are for Pods and `PodGroups` - specifically, the `Priority`
 admission controller gets extended to additionally support the
 `CompositePodGroup` API.
 
-We enforce a strict single-priority constraint: all member groups and pods
-within a single group hierarchy tree **must share the exact same priority**.
-Support for differing group-level priorities under basic scheduling policies it
+We enforce strict single-priority and single-preemption-policy constraints: all member groups
+and pods within a single group hierarchy tree **must share the exact same priority and
+preemption policy**.
+Support for differing group-level priorities under basic scheduling policies
 will be explored independently of KEP-6012 in a dedicated KEP when we prioritize
 the relevant usecases.
 
@@ -931,13 +949,15 @@ type CompositePodGroupStatus struct {
 	//   due to disruption such as preemption.
 	//
 	// Known reasons for the CompositePodGroupInitiallyScheduled condition:
-	// - "Unschedulable": The CompositePodGroup's subtree could not be placed due to resource constraints,
-	//   affinity/anti-affinity, or topological constraints.
+	// - "Scheduled": All required child groups and pods under this CompositePodGroup have been successfully scheduled.
+	// - "Unschedulable": The CompositePodGroup's subtree could not be placed, for example due to unmet
+	//   minGroupCount, placement constraints, or insufficient capacity for its child groups.
 	// - "SchedulerError": The CompositePodGroup cannot be scheduled due to some internal error
 	//   that occurred during scheduling.
-	// - "Invalid": Set to True when kube-scheduler detects an invalid group layout during
-	//   runtime validation. The `message` field details the specific layout violation (such as
-	//   a detected cycle, exceeding the maximum depth of 4, or referencing multiple distinct Workloads).
+	// - "CompositePodGroupError": The CompositePodGroup cannot be scheduled due to an invalid group layout
+	//   detected during runtime validation. The `message` field details the specific layout violation (such as
+	//   exceeding the maximum depth of 5, referencing multiple distinct Workloads, or conflicting scheduler names,
+	//   priorities, or preemption policies).
 	//
 	// Known reasons for the DisruptionTarget condition:
 	// - "PreemptionByScheduler": The CompositePodGroup was targeted by the scheduler's preemption loop
@@ -996,18 +1016,32 @@ already embedded in the API snippets in paragraphs above.
 #### `Workload`
 
 `Workload` object now contains a hierarchy of templates that could have a large
-depth. While some workloads might have convoluted hierarchy, we do not want to
-allow arbitrarily large tree structures. We start with supporting the depth of
-group template hierarchy of up to 4 levels. This should suffice for all use
-cases that we are aware of today - if future proves otherwise, however, we could
-revisit this limit and bump it up further.
+depth. While some workloads might have a convoluted hierarchy, we do not want to
+allow arbitrarily large tree structures. We start with supporting a group
+template hierarchy depth of up to **5 levels** (`WorkloadMaxTreeDepth = 5`).
+This should suffice for all use cases that we are aware of today - if the future
+proves otherwise, however, we could revisit this limit and bump it up further.
 
-Apart from that, we also need to validate uniqueness of template names within
-the whole template hierarchy in a single `Workload` object - otherwise, template
-references would be ambiguous.
+In addition to depth, hand-written validation in `ValidateWorkloadSpec` enforces
+the following invariants across the `Workload` template hierarchy:
 
-To verify both of these conditions, we will add a new hand-written validation that
-targets new `Workload` objects and performs both of these checks.
+- **Unique template names:** All `CompositePodGroupTemplate` and
+  `PodGroupTemplate` names must be unique across the entire `Workload` object so
+  template references remain unambiguous.
+- **Non-empty composite templates:** Every `CompositePodGroupTemplate` must
+  specify at least one child `PodGroupTemplate` or `CompositePodGroupTemplate`.
+- **Uniform priority and preemption policy:** All templates across the
+  `Workload` hierarchy must share identical `priority`, `priorityClassName`, and
+  `preemptionPolicy` values.
+- **Scheduling policy nesting:** A `CompositePodGroupTemplate` with the `gang`
+  scheduling policy can only contain child templates that also use the `gang`
+  scheduling policy (cannot have `basic` children).
+- **Disruption mode consistency:** A `CompositePodGroupTemplate` with the `all`
+  disruption mode can only contain child templates that also use the `all`
+  disruption mode. Furthermore, templates with a non-`gang` scheduling policy
+  cannot use the `all` disruption mode (this restriction is also statically
+  enforced on individual `PodGroup` and `CompositePodGroup` objects at admission
+  time).
 
 #### Group hierarchy
 
@@ -1021,10 +1055,14 @@ That said, a misbehaving controller might create a `Workload` object and a set
 of group objects that form a hierarchy which is not reflected in that
 `Workload`. In such case, the controller can create a group hierarchy that:
 
-- Is deeper than allowed,
+- Is deeper than allowed (exceeds `WorkloadMaxTreeDepth = 5`, including having a
+  `CompositePodGroup` at depth 5),
 - Contains a cyclical parent reference relationship,
-- References to more than a single `Workload`,
-- Contains differing priorities or preemption policies,
+- References more than a single `Workload`,
+- Contains Pods with differing `.spec.schedulerName` values (or a scheduler name
+  with no matching scheduler profile),
+- Contains differing priorities or preemption policies across groups or pods
+  (both unscheduled and already-scheduled),
 - Contains semantically improper parent-child relationships:
   - A `gang` parent group with a `basic` child group,
   - A parent group with `All` disruption mode that has a child group with the
@@ -1073,21 +1111,26 @@ scheduling queue:
 Consequently, we do not enforce queued hierarchies to be valid in the scheduling
 queue. An invalid hierarchy can be queued and popped normally; instead, runtime
 hierarchy validation in Beta is performed exclusively at the beginning of the
-scheduling cycle each time a hierarchy is popped. Concretely, we extend the
-`validatePodGroup` method to verify the structural and semantic conditions
-listed in the previous section. If any check fails, the scheduling cycle aborts
-early and updates the statuses of all groups and pods within the hierarchy to
-mark them as invalid.
+scheduling cycle each time a hierarchy is popped:
+
+1. First, `reconcilePodGroupWithSnapshot` reconciles the popped `PodGroupInfo`
+   hierarchy against the current cache snapshot, aborting and requeuing the
+   hierarchy with `SchedulerError` if its parent references or child counts have
+   drifted since it was queued.
+2. Next, `validatePodGroupHierarchy` recursively traverses the subtree to verify
+   the structural and semantic prerequisites listed in the previous section. If
+   any validation check fails, the scheduling cycle aborts early and updates the
+   statuses of all groups and pods within the hierarchy accordingly.
 
 Note that group hierarchies containing parent reference cycles cannot resolve a
 root group. While queue insertion and `PreEnqueue` traversal must guard against
 cycles to prevent infinite loops in the scheduling queue, cyclical hierarchies
 will remain in `workloadForest` and `incompletePodGroupPods` without ever
-entering the scheduling cycle. As a result, `validatePodGroup` will not execute
-for cycles and the scheduler will not update their status conditions. Because
-creating cyclical references requires a severe bug in a workload controller,
-this edge case is unlikely in practice; if operational experience proves
-otherwise, we can revisit adding out-of-band cycle reporting in the future.
+entering the scheduling cycle. As a result, `validatePodGroupHierarchy` will not
+execute for cycles and the scheduler will not update their status conditions.
+Because creating cyclical references requires a severe bug in a workload
+controller, this edge case is unlikely in practice; if operational experience
+proves otherwise, we can revisit adding out-of-band cycle reporting in the future.
 
 ### Changes in kube-scheduler
 
@@ -1132,9 +1175,10 @@ points:
      queued root entity (or grafted into an already-queued root subtree).
 3. **`PreEnqueue` Extension Point:** Currently, this extension point is
    defined strictly at the individual `Pod` level. Under KEP-6012, this
-   prerequisite remains unchanged: `PreEnqueue` will operate strictly at the
-   Pod level (where the Pod-level plugin check recursively resolves parent CPG
-   tree admissibility for the member pod's hierarchy).
+   prerequisite remains unchanged: `PreEnqueue` continues to operate at the
+   Pod level when entities are being moved into `activeQ` or `backoffQ` (where
+   the scheduling queue short-circuits on the first gated pod to gate the entire
+   `QueuedPodGroupInfo`).
 
    *(Note: Alternatively, one could introduce a group-level PreEnqueue
    extension point. However, this would require adding support for group-level
@@ -1187,16 +1231,19 @@ points:
 ##### GangScheduling Plugin Changes
 
 1. **`PreEnqueue`:**
-   Executed at the Pod-level during the enqueue stage for each member pod of
-   a popped hierarchy unit. The plugin climbs parent references up to the
-   root CPG ancestor, traversing the tree to recursively verify that the
-   subtree contains the required minimum quantities:
-   * **For a leaf `PodGroup`:** Verifies if the group is `admissible`
-     (total pending or running member pods in the cluster $\ge$ `minCount`).
-   * **For a `CompositePodGroup`:** Verifies that the number of `admissible`
-     child groups in its subtree $\ge$ `minGroupCount`.
-   * If the admissibility check for the root CPG fails, the individual
-     pod's enqueuing is rejected, and it remains inside the scheduling queue.
+   Executed at the Pod level by the scheduling queue when attempting to move a
+   queued hierarchy entity into `activeQ` or `backoffQ`. The scheduling queue
+   evaluates member pods until the first pod is gated (at which point the entire
+   `QueuedPodGroupInfo` is marked as gated and remains in `unschedulableEntities`).
+
+   The scheduler maintains a shared incremental `HierarchyTracker` that the
+   plugin calls to retrieve information about the satisfiability of the Pod
+   hierarchy's root group scheduling policy. This approach is much faster than
+   recursively traversing the entire subtree on every `PreEnqueue` call, like it
+   was done in Alpha.
+
+   Tracker's underlying state is updated in the event handlers of Pods,
+   `PodGroups` and `CompositePodGroups` accordingly.
 
 2. **`PlacementFeasible`:**
    Executed for each `PodGroupInfo` node in the popped hierarchy tree as a part
@@ -1252,12 +1299,12 @@ points:
    To support multi-level hierarchies, we extend this method to additionally
    subscribe to `CompositePodGroup` ADD events.
 
-   In Beta, we are going to support elastic multi-level workloads by making the
+   In Beta, we started to support elastic multi-level workloads by making the
    `minGroupCount` field mutable. In case of a group hierarchy held in the
    unschedulable queue, decreasing the value of `minGroupCount` for one of its
    groups might make the whole group admissible to the active queue. Because of
-   that, the `GangScheduling` plugin will also subscribe to the
-   `CompositePodGroup` UPDATE events.
+   that, the `GangScheduling` plugin also subscribes to the `CompositePodGroup`
+   UPDATE events.
 
 ##### Recursive Scheduling Cycle Execution
 In `schedule_one_podgroup.go`, the scheduler processes a popped root unit (a root
@@ -1866,10 +1913,11 @@ the CPG API and the recursive scheduling resolutions:
     level when direct scheduling fails, and that the `PreEnqueue` method of
     `DefaultPreemption` successfully backs off and queues CPG preemptors awaiting
     evictions.
-  - Verify that if the root CPG is feasible (`PlacementFeasible = Success`) but
-    extra member pods require preemption (`NeedsPreemption = True`), the
-    scheduler successfully commits and writes the minimal gang bindings even if
-    preemption fails to clear space for the extra members.
+  - Verify that if the root CPG succeeds and places at least one pod while additional
+    optional pods remain unschedulable, the scheduler commits the placed bindings
+    without running `PodGroupPostFilter` in the same cycle and returns the remaining
+    unscheduled pods to the queue (where preemption is only triggered in a subsequent
+    cycle if no pending pods can be placed).
 - **Multi-level TAS:**
   - Verify that the scheduler successfully schedules a hierarchical CPG workload's pods
     strictly on nodes satisfying the nested combination of topology constraints when valid
@@ -1889,11 +1937,22 @@ scheduling, including:
 
 ##### e2e tests
 
-We will add basic API tests for the new `CompositePodGroup` API, that will later
-be promoted to conformance. These tests will cover `CompositePodGroup` creation,
-validation, status updates and lifecycle management.
+The following e2e test suites are implemented behind the `CompositePodGroup`
+feature gate:
 
-More tests will be added for beta release.
+- **API CRUD & status lifecycle:** Exercises all `CompositePodGroup` API
+  operations (create, get, list, watch, update, strategic merge patch, delete,
+  deletecollection, and `/status` subresource updates/patches). This suite will
+  be promoted to conformance for GA.
+- **Multi-level scheduling:** Tests end-to-end scheduling of maximum depth
+  `CompositePodGroup` hierarchies, covering:
+  - Multi-level gang scheduling (both immediate scheduling and remaining
+    `Unschedulable` until sufficient capacity becomes available),
+  - Independent scheduling of child `PodGroups` under a `Basic`
+    `CompositePodGroup`,
+  - Single-level and multi-level topology-aware scheduling constraints,
+  - Preempting lower-priority pods to schedule a higher-priority
+    `CompositePodGroup` hierarchy.
 
 ### Graduation Criteria
 
@@ -1948,8 +2007,10 @@ More tests will be added for beta release.
 Standard procedures for features introducing new APIs and API fields should be used.
 The components involved in this feature are:
 - **Alpha:** `kube-apiserver` and `kube-scheduler`.
-- **Beta:** `kube-controller-manager` (KCM) will also be involved (e.g., for adding
-  and deleting `CompositePodGroup` finalizers).
+- **Beta:** `kube-controller-manager` (KCM) will also be involved (for removing
+  `CompositePodGroup` protection finalizers once child groups are deleted;
+  `kube-apiserver`'s `PodGroupProtection` admission plugin adds them on
+  creation).
 
 For details about the required feature gates and their dependencies, see the
 [Feature Enablement and Rollback](#feature-enablement-and-rollback) section.
@@ -2038,9 +2099,12 @@ This section must be completed when targeting alpha to a release.
       `TopologyAwareWorkloadScheduling` feature gates being enabled. All three feature
       gates must be enabled in order for the API and multi-level scheduling features to be
       fully functional.
-    - This dependency is programmatically verified during component initialization (the
-      components will log a configuration error and disable `CompositePodGroup` processing
-      if any required dependency gate is missing).
+    - This dependency is declared in `defaultKubernetesFeatureGateDependencies` and enforced
+      by feature gate validation during component startup: if `CompositePodGroup` is enabled
+      while either `GenericWorkload` or `TopologyAwareWorkloadScheduling` is disabled,
+      component startup will fail with a validation error.
+    - The `scheduling.k8s.io/v1beta1` API group version must also be enabled on
+      `kube-apiserver` (via `--runtime-config=scheduling.k8s.io/v1beta1=true`).
 
 ###### Does enabling the feature change any default behavior?
 
@@ -2088,7 +2152,7 @@ The scheduler algorithm changes are purely in-memory and don't require any dedic
 enablement/disablement tests - the logic will be covered by regular feature tests.
 
 For the newly introduced API fields, dedicated enablement/disablement tests at the
-kube-apiserver registry layer will be added in Beta.
+kube-apiserver registry layer were added in Beta.
 
 ### Rollout, Upgrade and Rollback Planning
 
@@ -2122,12 +2186,12 @@ the mitigation).
 - `scheduler_pod_scheduling_sli_duration_seconds`: A significant regression in P99 latency for
   standalone Pods (without `spec.schedulingGroup` specified) would indicate that the overhead of the
   new logic is unacceptable.
-- `scheduler_podgroup_scheduling_algorithm_duration_seconds{type="podgroup"}`: A significant
+- `scheduler_podgroup_scheduling_algorithm_duration_seconds{entity="podgroup"}`: A significant
   regression in P99 latency for standalone PodGroups would indicate that the overhead of the new
   logic is unacceptable.
 - `scheduler_podgroup_schedule_attempts_total`: Consistently high failure rates for valid
   `CompositePodGroups` compared to successful attempts.
-- `scheduler_queued_entities{type="compositepodgroup"}`: Unexpectedly high value may indicate issues
+- `scheduler_queued_entities{entity="compositepodgroup"}`: Unexpectedly high value may indicate issues
   with the queueing algorithm.
 
 ###### Were upgrade and rollback tested? Was the upgrade->downgrade->upgrade path tested?
@@ -2138,13 +2202,15 @@ Longer term, we may want to require automated upgrade/rollback tests, but we
 are missing a bunch of machinery and tooling and can't do that now.
 -->
 
-We'll perform manual testing of the upgrade -> downgrade -> upgrade path using the following sequence:
+We performed manual testing of the upgrade -> downgrade -> upgrade path on a local cluster built from Kubernetes v1.38
+using the following sequence of test steps and all of them passed successfully:
 
-1. Start a local Kubernetes v1.38 cluster with `CompositePodGroup` feature gate disabled
-   and both `GenericWorkload` and `TopologyAwareWorkloadScheduling` enabled.
+1. Start a local Kubernetes v1.38 cluster with `--runtime-config=scheduling.k8s.io/v1beta1=true` on `kube-apiserver`,
+   the `CompositePodGroup` feature gate disabled, and both `GenericWorkload` and `TopologyAwareWorkloadScheduling` enabled.
 2. Attempt to create a PodGroup object with `spec.parentCompositePodGroupName` set.
-3. The API server rejects the request (using the `spec.parentCompositePodGroupName` field is rejected by the
-   API server's validation when the gate is disabled).
+3. The API server accepts the request and silently drops `spec.parentCompositePodGroupName` (via `dropDisabledFields`),
+   creating the PodGroup with `spec.parentCompositePodGroupName` unset while preserving other fields such as `minCount`.
+   Delete the created PodGroup to clean up.
 4. Restart API Server, Scheduler and Controller Manager with `CompositePodGroup` feature gate enabled.
 5. Create a Workload object `wl1` defining a template hierarchy with one CompositePodGroup template that has
    two child PodGroup templates.
@@ -2152,7 +2218,7 @@ We'll perform manual testing of the upgrade -> downgrade -> upgrade path using t
 6. Create a PodGroup object `pg1` referencing `wl1`, with `spec.parentCompositePodGroupName` set to `cpg1` and `minCount=2`.
 7. Create two Pods, each with a `spec.schedulingGroup` set to `pg1`.
 8. The Pods stay in `Pending` state (waiting for the multi-level gang to assemble). Verify that
-   `scheduler_queued_entities{type="compositepodgroup"}` metric is incremented.
+   `scheduler_queued_entities{entity="compositepodgroup",queue="gated"}` metric is incremented.
 9. Create a PodGroup object `pg2` referencing `wl1`, with `spec.parentCompositePodGroupName` set to `cpg1` and `minCount=2`.
 10. Create a Pod with a `spec.schedulingGroup` set to `pg2`.
 11. The 3 Pods continue to stay in `Pending` state (waiting for the multi-level gang to assemble).
@@ -2191,7 +2257,7 @@ previous answers based on experience in the field.
 
 ###### How can an operator determine if the feature is in use by workloads?
 
-Operators can check the `scheduler_podgroup_schedule_attempts_total{type="compositepodgroup"}`
+Operators can check the `scheduler_podgroup_schedule_attempts_total{entity="compositepodgroup"}`
 metric. A value greater than zero indicates that the scheduler is processing `CompositePodGroups`
 in the PodGroup scheduling cycle.
 
@@ -2205,7 +2271,7 @@ feature.
   - Object: CompositePodGroup
   - Condition Name: `CompositePodGroupInitiallyScheduled`
 - [X] Metrics
-  - Metric name: `scheduler_podgroup_schedule_attempts_total{type="compositepodgroup"}`
+  - Metric name: `scheduler_podgroup_schedule_attempts_total{entity="compositepodgroup"}`
   - Value is greater than 0.
 
 ###### What are the reasonable SLOs (Service Level Objectives) for the enhancement?
@@ -2218,7 +2284,7 @@ performance of the standard pod scheduling loop or flat pod group scheduling:
   (`scheduler_pod_scheduling_sli_duration_seconds`) for standalone Pods (pods without `spec.schedulingGroup`)
   compared to the baseline with the `CompositePodGroup` feature gate disabled.
 - Scheduling Latency for Flat PodGroups: The algorithm duration for flat, single-level `PodGroups`
-  (`scheduler_podgroup_scheduling_algorithm_duration_seconds{type="podgroup"}`) should not significantly regress
+  (`scheduler_podgroup_scheduling_algorithm_duration_seconds{entity="podgroup"}`) should not significantly regress
   compared to the baseline before enabling the `CompositePodGroup` feature gate.
 - System-wide Scheduling Throughput: There should be no significant regression in overall cluster scheduling
   throughput (pods/s) when scheduling pods attached to a `CompositePodGroup` hierarchy compared to scheduling an
@@ -2233,9 +2299,9 @@ Pick one more of these and delete the rest.
 
 - [x] Metrics
   - Metric name:
-    - `scheduler_podgroup_schedule_attempts_total{type="compositepodgroup"}`
-    - `scheduler_podgroup_scheduling_attempt_duration_seconds{type="compositepodgroup"}`
-    - `scheduler_podgroup_scheduling_algorithm_duration_seconds{type="compositepodgroup"}`
+    - `scheduler_podgroup_schedule_attempts_total{entity="compositepodgroup"}`
+    - `scheduler_podgroup_scheduling_attempt_duration_seconds{entity="compositepodgroup"}`
+    - `scheduler_podgroup_scheduling_algorithm_duration_seconds{entity="compositepodgroup"}`
   - Components exposing the metric: kube-scheduler
 
 ###### Are there any missing metrics that would be useful to have to improve observability of this feature?
@@ -2256,6 +2322,10 @@ to have a way to distinguish `CompositePodGroups` from other entities like
 - Workload-Aware Preemption:
   - `scheduler_workload_preemption_attempts_total`
   - `scheduler_workload_preemption_victims`
+  - `scheduler_preemption_workload_disruptions`
+  - `scheduler_preemption_evaluation_duration_seconds`
+  - `scheduler_preemption_execution_duration_seconds`
+  - `scheduler_preemption_pdb_violations_total`
 - Topology-Aware Scheduling:
   - `scheduler_generated_placements_total`
   - `scheduler_placement_evaluation_duration_seconds`
@@ -2304,6 +2374,11 @@ Watching for Workloads:
   - estimated throughput: < XX/s
   - originating component: kube-controller-manager (GC controller)
 
+CompositePodGroup finalizer removal:
+  - API call type: UPDATE CompositePodGroups
+  - estimated throughput: < X/s
+  - originating component: kube-controller-manager (PodGroup protection controller)
+
 ###### Will enabling / using this feature result in introducing new API types?
 
 Yes:
@@ -2326,7 +2401,7 @@ The exact size increase will be small, however:
 
 - `PodGroup` is extended with a single string field,
 - Templates definition in the `Workload` object is evolved into a tree-like
-  structure and we enforce an explicit limit on the depth (4) and width (branching factor of 8) of that
+  structure and we enforce an explicit limit on the depth (5) and width (branching factor of 8) of that
   tree.
 
 ###### Will enabling / using this feature result in increasing time taken by any operations covered by existing SLIs/SLOs?
@@ -2390,7 +2465,7 @@ For each of them, fill in the following information by copying the below templat
 - Pods Pending Indefinitely - Waiting for Multi-level Gang Assembly (PreEnqueue)
   - Detection:
     - Check metric indicating the number of gated CompositePodGroups:
-      `scheduler_queued_entities{type="compositepodgroup", queue="gated"}`.
+      `scheduler_queued_entities{entity="compositepodgroup", queue="gated"}`.
       If the metric is non-zero and there are no CompositePodGroups gated for
       other reasons (e.g., waiting for preemption victim removal), then there
       are pods waiting for multi-level gang assembly.
@@ -2424,7 +2499,7 @@ For each of them, fill in the following information by copying the below templat
       `CompositePodGroupInitiallyScheduled` is `False` with `reason: Unschedulable`.
       The condition `message` details why the tree could not be placed (e.g., insufficient
       node resources or topology constraint violations across the required child groups).
-    - Metric: `scheduler_podgroup_schedule_attempts_total{type="compositepodgroup", result="unschedulable"}`
+    - Metric: `scheduler_podgroup_schedule_attempts_total{entity="compositepodgroup", result="unschedulable"}`
       is incremented.
     - Pod status: member pods remain in `Pending` state with pod condition
       `PodScheduled: False`.
