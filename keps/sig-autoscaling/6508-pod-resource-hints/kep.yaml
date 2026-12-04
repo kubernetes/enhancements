@@ -2,10 +2,9 @@ title: Pod Resource Hints for Autoscalers
 kep-number: 6508
 authors:
   - "@jigisha620"
-owning-sig: sig-autoscaling
+owning-sig: sig-autoscaling  # VPA writes hints; Cluster Autoscaler and Karpenter read them
 participating-sigs:
-  - sig-node
-  - sig-apps
+  - sig-node  # Pod API field and pods/resourcehints subresource
 status: provisional
 creation-date: 2026-10-16
 reviewers:
