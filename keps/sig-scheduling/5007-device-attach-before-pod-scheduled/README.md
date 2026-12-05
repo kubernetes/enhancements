@@ -240,7 +240,7 @@ This is achieved by extending the `ResourceSlice` and `DeviceRequestAllocationRe
   This is particularly useful for external controllers during the PreBind phase, as they can retrieve the node name from the claim and perform node-specific operations such as device attachment or preparation.
 
 Each entry in `BindingConditions` and `BindingFailureConditions` must be a valid Kubernetes condition type string (e.g., `dra.example.com/is-prepared`).
-These are interpreted as keys in the `.status.conditions` field of the corresponding `ResourceClaim`.
+These are interpreted as keys in the `.status.devices[].conditions` field of the corresponding `ResourceClaim`.
 External controllers are responsible for updating these condition keys with standard Kubernetes condition semantics (`type`, `status`, `reason`, `message`, `lastTransitionTime`).
 
 The scheduler evaluates only the `status` field of these conditions:
@@ -586,7 +586,7 @@ type AllocationResult struct {
 ```
 
 - **Triggering Timeout**:
-A timeout is triggered if all BindingConditions in ResourceClaim.status.conditions do not reach status: "True" within the duration specified in the timeout.
+A timeout is triggered if all BindingConditions in ResourceClaim.status.devices[].conditions do not reach status: "True" within the duration specified in the timeout.
 
 - **Timeout Behavior**:
 When a timeout occurs:
