@@ -1240,6 +1240,12 @@ turned off without losing the API.
   consumer evaluates preferences the same way.
 - **Per-actor weights.** Let users control how much each actor counts.
   Today all actors are weighted equally and summed.
+- **Best-practices guidance.** Publish a blog post or similar public
+  guidance on using the Pod Deletion Preference APIs (PDP, slices and
+  PDO). It should include worked examples of mapping application signals
+  into scores, coordinating score ranges across multiple actors, and
+  choosing per-actor weights so stronger deletion signals have the
+  intended effect without drowning out other actors.
 - **Signed scores.** Let an actor say "prefer to keep this pod".
 - **More HPA policies.** The per-HPA policy can be extended if needed(based on community feedback).
 - **Workload- and batch-aware deletion planning.** Per-pod scores
