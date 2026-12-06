@@ -272,6 +272,14 @@ ecosystem:
   documentation says that Karpenter overwrites or removes any existing
   value on the pods it manages, and that a user who orders scale-down
   with the annotation has that ordering replaced.
+- A Karpenter user runs one Deployment across reserved, standard and
+  expensive burst NodePools, and maintains a custom controller that
+  derives pod-deletion-cost from each pod's NodePool. Without that
+  ordering, scale-in can remove pods on cheaper capacity while leaving
+  expensive nodes running. They cannot combine this controller with
+  Karpenter's built-in pod-deletion-cost writer because both would write
+  the same annotation
+  ([kubernetes-sigs/karpenter#3703](https://github.com/kubernetes-sigs/karpenter/issues/3703)).
 - Grove proposes to read the same annotation to choose which replica a
   scale-in removes ([ai-dynamo/grove#971](https://github.com/ai-dynamo/grove/pull/971)),
   with the value set by a caller that knows which replica is cheapest
