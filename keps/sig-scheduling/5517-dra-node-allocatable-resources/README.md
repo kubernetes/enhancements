@@ -31,6 +31,7 @@
     - [Unreferenced Claims](#unreferenced-claims)
     - [Scoring](#scoring)
     - [Preemption](#preemption)
+    - [Known Limitations](#known-limitations)
   - [Node Resource Enforcement and Isolation](#node-resource-enforcement-and-isolation)
     - [Scope](#scope)
     - [Key Principles](#key-principles)
@@ -1099,8 +1100,7 @@ For the DRA node allocatable case, the scheduling stages work as follows:
 Because either `NodeResourcesFit` or `DynamicResources` (or a future plugin) could be the one that rejects a pod for insufficient node capacity, 
 each of them must listen for events that free up node capacity
 *   **NodeResourcesFit Plugin:** Already registers pod-deletion, pod-scale-down, and node-capacity update events.
-*   **DynamicResources Plugin:** This will be updated to register pod-deletion and pod-scale-down events (in addition to its existing claim, slice, class, and node events) so 
-    pods rejected for DRA included capacity are requeued when capacity frees up instead of waiting for the periodic unschedulable-queue flush.
+*   **DynamicResources Plugin:** Registers target-pod scale-down events (in addition to claim, slice, class, and node events). Assigned-pod deletion and scale-down are not yet registered ([kubernetes/kubernetes#144130](https://github.com/kubernetes/kubernetes/issues/144130)) because registering them directly would wake all pods waiting on other DRA devices.
 
 #### Resource Calculation
 
@@ -1246,6 +1246,13 @@ If a high-priority Pod is unschedulable due to insufficient resources, the sched
 *   During these eviction and reprieve simulations, the preemption plugin always checks ([RunFilterPluginsWithNominatedPods()](https://github.com/kubernetes/kubernetes/blob/451b50df783cc381f15c9c2a35d2948a699c249a/pkg/scheduler/framework/plugins/defaultpreemption/default_preemption.go#L302)) if the pod fits. The dynamic resources plugin node-fit check includes DRA allocations, the preemption plugin correctly identifies candidate nodes.
 *   There is an independent proposal for [DRA preemption](https://github.com/kubernetes/enhancements/pull/6113). However, because node allocatable claims are mapped to standard resources and are already included in the scheduler resource footprint
     calculation and internal cache updates, DRA-based node allocatable requests are automatically considered during preemption even without the DRA preemption feature enabled.
+
+#### Known Limitations
+
+*   If multiple scheduler plugins contribute extra node allocatable resources to the same pod, each plugin sends its own pod status update during binding rather than batching them into a single API request ([kubernetes/kubernetes#143533](https://github.com/kubernetes/kubernetes/issues/143533)).
+*   When a pod cannot be scheduled because a node lacks capacity for its combined spec and DRA resources, deleting or scaling down other pods on that node does not immediately trigger a retry. The pod waits for the scheduler's periodic retry cycle ([kubernetes/kubernetes#144130](https://github.com/kubernetes/kubernetes/issues/144130)).
+*   For pods whose non-restartable init containers have per-container DRA overhead, the pod-level extra resource footprint is computed once at scheduling time and is not recalculated if containers are later resized in place.
+*   When a pod is nominated for a node during preemption, the scheduler reserves only its spec requests on that node, not the extra node allocatable resources from its DRA claims. Another pod could be placed on that node before the nominated pod binds.
 
 ### Node Resource Enforcement and Isolation
 
@@ -1863,7 +1870,7 @@ With KEP-2570, cgroup v2 knobs are calculated dynamically based on QoS classes a
     *   **Pod Level**:
         *   `memory.min` = 0
         *   `memory.low` = sum of container requests (or pod-level request if specified)
-        *   `memory.high` = disabled
+        *   `memory.high` = disabled (unless `pod.spec.resources` is set with a memory limit and `request != limit`)
         *   `memory.max` = sum of container limits (or pod-level limit if specified)
 *   **BestEffort QoS Pods**:
     *   **Container Level**:
@@ -1903,7 +1910,7 @@ Consider a Burstable container with a default memory throttling factor of `0.9`:
 2.  **Pod-Level Cgroups**:
     *   Set pod `memory.max` using sum of container limits + pod entry `limits`, or pod-level limit if specified.
     *   Set pod `memory.min` / `memory.low` using sum of container requests + pod entry `requests`, or pod-level request if specified.
-    *   *Note: `memory.high` is not set at the pod level with KEP-2570, so nothing changes here.*
+    *   Set pod `memory.high` from effective pod requests and limits when `pod.spec.resources` is set with a memory limit (`request != limit`); otherwise unset.
 
 **Example Scenario (With Integration)**
 
@@ -2407,8 +2414,7 @@ extending the production code to implement this enhancement.
 
 Unit tests will be added for all new and modified logic within the `kube-scheduler` and `kubelet` components.
 
--   Ensuring the new fields in `Device` and `PodStatus` are validated correctly, including the mapping combinations and the
-    immutability of `extraNodeAllocatableResources` once the pod is bound.
+-   Ensuring the new fields in `Device` and `PodStatus` are validated correctly, including the mapping combinations.
 -   Scheduler Plugin Logic (`NodeResourcesFit`, `DynamicResources`):
     -   Verify `NodeResourcesFit` filters on standard requests, includes the pod's node-specific DRA allocations
         when they are already populated by DRA plugin. A node is feasible only if both plugin's checks pass under either plugin order.
@@ -2446,9 +2452,9 @@ Unit tests will be added for all new and modified logic within the `kube-schedul
     -   Verifying that the admission check correctly uses the DRA node allocatable resource from the pod's `status.extraNodeAllocatableResources` field.
 -   Kubelet Cgroup Enforcement (`pkg/kubelet/kuberuntime/kuberuntime_container_linux.go`, `pkg/kubelet/cm/helpers_linux.go`):
     -   Verify that container and pod-level CPU quota and memory limit correctly sum standard Spec limits and DRA allocations from `pod.status.extraNodeAllocatableResources`.
-    -   Verify that CPU shares remain purely based on standard Spec requests.
-    -   Verify that container OOM score adjustments (`oom_score_adj`) correctly incorporate DRA memory status allocations 
-        for Burstable pods using equal-splitting across referencing containers.
+    -   Verify that pod cgroup CPU shares include the pod entry `requests` and container cgroup shares include the container entry `requests` (`overhead.perContainer`).
+    -   Verify that container OOM score adjustments (`oom_score_adj`) correctly incorporate DRA memory status allocations
+        for Burstable pods, splitting shared extra memory proportionally to what each regular or sidecar container can access.
     -   Verify cgroup generation across multiple test cases involving Pod Level Resources, including containers
         specifying their own limits and containers inheriting pod-level ceilings without limits.
     -   Verify that if container-level HugePages limits are omitted, Kubelet sets the limit to match DRA
@@ -2590,8 +2596,6 @@ e2e tests added for alpha: [SIG Node](https://testgrid.k8s.io/sig-node-dynamic-r
 -   Unified `ResourceQuota` accounting and enforcement for DRA-allocated node allocatable resources.
 -   Compatibility with DRA-backed extended resources (scheduler-created claims) validated and tested.
 -   Per-node scoring in `NodeResourcesFit` and `NodeResourcesBalancedAllocation`.
--   Requeue events for capacity: pods rejected on DRA-augmented capacity are requeued on pod deletion and
-    pod scale-down, not only on claim and slice changes.
 -   HPA integration - pod utilization accounts for DRA node allocatable resources.
 -   Cluster Autoscaler integration - binpacking and node utilization account for DRA node allocatable
     resources, including for pods placed during simulation and pods duplicated into node templates.
@@ -2628,10 +2632,10 @@ e2e tests added for alpha: [SIG Node](https://testgrid.k8s.io/sig-node-dynamic-r
 -   **Downgrade:** Disabling the feature gate requires a kube-scheduler and kubelet restart. Upon startup, the
     scheduler rebuilds the NodeInfo cache without considering DRA node allocatable resources. The scheduler's view
     of resource usage for existing pods will be incomplete (underestimated) as it does not consider claim-based
-    requests, potentially leading to oversubscription of the node if new pods are scheduled. On the node, Kubelet 
-    will not dynamically trigger cgroup updates during regular sync loops. Running containers will continue to operate
-    with their existing DRA-included cgroup limits. Kubelet will ignore `pod.status.extraNodeAllocatableResources` 
-    and revert cgroup limits to standard Spec only limits upon container restarts.
+    requests, potentially leading to oversubscription of the node if new pods are scheduled. On nodes, restarting
+    Kubelet with the gate disabled stops declaring `DRAExtraNodeAllocatableResources`, so startup admission rejects
+    existing non-terminal pods that have `pod.status.extraNodeAllocatableResources` populated (`PodFeatureUnsupported`,
+    marking them `Failed`). Drain affected pods before disabling the gate on a node.
 
 
 ### Version Skew Strategy
@@ -2641,8 +2645,8 @@ e2e tests added for alpha: [SIG Node](https://testgrid.k8s.io/sig-node-dynamic-r
 -   **New Scheduler, Older Kubelet**: 
     - To proactively prevent pods utilizing DRA node allocatable resources from landing on older Kubelets that do not enforce 
       cgroup restriction based on DRA, the scheduler must use the [Node Declared Features framework](https://github.com/kubernetes/enhancements/tree/master/keps/sig-node/5328-node-declared-features).
-    - A new declared feature `DRANodeAllocatableResources` is registered in `node.status.declaredFeatures`.
-      The API server admission controller uses this framework to validate and reject `ResourceSlice` objects that contain `nodeAllocatableResources` mappings if they target a node that lacks support for this feature.
+    - A declared feature `DRAExtraNodeAllocatableResources` is registered in `node.status.declaredFeatures`.
+      When a node lacks this feature, `ResourceSlice` admission rejects slices with `nodeAllocatableResources` for that node, `DynamicResources` `Filter` skips the node, and Kubelet admission rejects pods with `pod.status.extraNodeAllocatableResources` (`PodFeatureUnsupported`).
 -   **`pod.status` Field Rename & Component Skew**:
     - `pod.status.extraNodeAllocatableResources` in v1.38 replaces the alpha `nodeAllocatableResourceClaimStatuses` field. 
       Because v1.37 components do not recognize the new field, the `DRANodeAllocatableResources` feature gate uses `MinCompatibilityVersion` for beta graduation:
@@ -2676,14 +2680,9 @@ No. This feature only takes effect if users create Pods that request node alloca
 
 ###### Can the feature be disabled once it has been enabled (i.e. can we roll back the enablement)?
 
-Yes. Disabling the feature gate `DRANodeAllocatableResources` will prevent the scheduler from performing the unified accounting. 
-Pods already scheduled using DRA node allocatable resource accounting will continue to run. However, when new pods are scheduled 
-while the gate is disabled, any node allocatable resources specified in their DRA claims will not be considered by the scheduler.
-This can lead to node oversubscription as the scheduler's view of available resources on the node will be incomplete. 
+Yes. Disabling `DRANodeAllocatableResources` on `kube-scheduler` stops unified accounting for new pods, which can lead to node oversubscription while existing pods remain on the node.
 
-On nodes, running containers will continue to operate with their existing DRA included cgroup limits. Kubelet will only
-ignore `pod.status.extraNodeAllocatableResources` and revert cgroup limits back to standard Spec
-limits upon subsequent container restarts or recreations. 
+On nodes, restarting Kubelet with the gate disabled stops declaring `DRAExtraNodeAllocatableResources`. Startup admission rejects existing non-terminal pods with `pod.status.extraNodeAllocatableResources` populated (`PodFeatureUnsupported`, marking them `Failed`), so drain those pods before disabling the gate on a node. New pods scheduled while the gate is disabled run with standard Spec cgroup limits.
 
 ###### What happens if we reenable the feature if it was previously rolled back?
 
@@ -2717,12 +2716,9 @@ rollout. Similarly, consider large clusters and how enablement/disablement
 will rollout across nodes.
 -->
 
-The scheduler prevents placing pods with DRA claims on older Kubelets that do not have the feature enabled using the Node Declared Features framework (`DRANodeAllocatableResources`).
+The API server, scheduler, and Kubelet enforce node support using the `DRAExtraNodeAllocatableResources` node declared feature.
 
-Neither rollout nor rollback terminates, restarts, or evicts running pods. On rollback, running
-containers retain their DRA inflated cgroups. If a container restarts while the gate is disabled on Kubelet,
-its cgroups revert to standard Spec limits, which can cause CPU throttling or OOM kills if it relies on DRA capacity.
-Pods scheduled under the v1.37 alpha gate will have their status ignored by v1.38 Kubelets and must be recreated (see [Upgrade / Downgrade Strategy](#upgrade--downgrade-strategy)).
+Rollout does not disrupt running pods. On rollback, restarting Kubelet with the gate disabled causes startup admission to reject existing pods with `pod.status.extraNodeAllocatableResources` populated (`PodFeatureUnsupported`, marking them `Failed`), so drain those pods before disabling the gate on a node. Pods scheduled under the v1.37 alpha gate must be recreated after upgrading to v1.38 (see [Upgrade / Downgrade Strategy](#upgrade--downgrade-strategy)).
 
 ###### What specific metrics should inform a rollback?
 
@@ -2754,6 +2750,8 @@ quota usage until deleted, new pods with DRA claims are scheduled without accoun
 a container reverts its cgroup limits to standard Spec.
 3. **Upgrade (Re-enable):** Re-enable feature gate. Verify new pods regain unified accounting, pod status with 
 `extraNodeAllocatableResources`, and cgroup inflation, and restarting earlier pods resynchronizes node cgroups.
+
+*Note:* With `DRAExtraNodeAllocatableResources` checked during Kubelet admission, restarting Kubelet with `DRANodeAllocatableResources` disabled rejects existing pods that have `pod.status.extraNodeAllocatableResources` populated (`PodFeatureUnsupported`, marking them `Failed`) instead of keeping them running.
 
 ###### Is the rollout accompanied by any deprecations and/or removals of features, APIs, fields of API types, flags, etc.?
 
@@ -3037,6 +3035,7 @@ Major milestones might include:
 -   2025-12-22: KEP created.
 -   v1.36: Initial alpha. Device API extensions, scheduler fit checks, and pod status recording.
 -   v1.37: Alpha2. Kubelet cgroup and OOM enforcement.
+-   v1.38: Beta (off by default under `MinCompatibilityVersion` 1.37). Updated `pod.status.extraNodeAllocatableResources` to the requests/limits model, renamed the declared feature to `DRAExtraNodeAllocatableResources`, and added scoring, `ResourceQuota`, eviction/ephemeral storage, Memory QoS, HPA, and `kubectl describe node` integration.
 
 ## Drawbacks
 
