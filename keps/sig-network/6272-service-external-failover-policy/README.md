@@ -143,11 +143,13 @@ node routing, allowing the network to handle failover.
 
 ## Proposal
 
-A user creates a Service of type `LoadBalancer` using a LoadBalancer controller
-that supports routed or anycast addresses.
+A user creates a Service of type `LoadBalancer` and signals that it should use
+routed or anycast addressing — for example, through a provider-specific
+annotation or a `loadBalancerClass` value.
 
-The controller allocates an ingress IP and sets `ipMode: Router` to indicate
-that the IP is network-routed and may be reachable through other locations.
+The LoadBalancer controller reconciles the Service, writes an ingress IP to
+`status.loadBalancer.ingress[]`, and sets `ipMode: Router` to indicate that the
+IP is network-routed and may be reachable through other locations.
 
 When eligible endpoints exist, the Service proxy performs normal Service load
 balancing. When the Service cannot serve the traffic, packets continue through
