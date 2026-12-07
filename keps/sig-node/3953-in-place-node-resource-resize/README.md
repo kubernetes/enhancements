@@ -234,7 +234,7 @@ Implementing this KEP will empower nodes to recognize and adapt to changes in th
 
 ### Non-Goals
 
-* Reserved Adjustments: Dynamically changing --system-reserved and --kube-reserved values (these remain static from bootstrap), except that an external controller may explicitly override kube-reserved via the optional `Node.Spec.ConfiguredKubeReserved` field.
+* Automatic Reserved Adjustments: The Kubelet does not recompute `--kube-reserved` or `--system-reserved` when capacity changes, and `--system-reserved` stays static from bootstrap. An external controller can still set kube-reserved for the target capacity explicitly through `Node.Spec.ConfiguredKubeReserved`.
 
 * Infrastructure Orchestration: Executing the physical hardware hot-plug or updating the autoscaler to trigger it.
 
