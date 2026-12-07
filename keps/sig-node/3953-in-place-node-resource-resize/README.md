@@ -522,6 +522,7 @@ func (w *predicateAdmitHandler) Admit(attrs *PodAdmitAttributes) PodAdmitResult 
 `Node.Spec.ConfiguredKubeReserved` is likewise an optional `ResourceList` evaluated alongside `Node.Spec.ConfiguredCapacity`:
 - When set (with `ConfiguredCapacity`), the Kubelet uses it instead of bootstrap `--kube-reserved` for `/kubepods` limits and `Allocatable`.
 - When unset, or for a resource it omits, the Kubelet falls back to bootstrap `--kube-reserved`; it's ignored if `ConfiguredCapacity` is unset.
+- The Kubelet applies the same check it applies to bootstrap reservations today: if system-reserved + kube-reserved + eviction-hard exceeds `ConfiguredCapacity` for a resource, the Kubelet sets `CapacityConfigured` to `False` (Reason: `Infeasible`). There is no lower bound, as with bootstrap `--kube-reserved`; the controller that sets the field is responsible for choosing a value large enough for the target size.
 
 The Alpha constraint (`ConfiguredCapacity <= Physical Capacity`) applies per-resource. The Kubelet validates the Spec against the host using the following resource-specific rules:
 
