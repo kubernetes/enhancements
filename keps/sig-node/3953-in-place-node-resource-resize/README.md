@@ -1505,6 +1505,10 @@ information to express the idea and why it was not acceptable.
 
   * _Why it was deferred:_ The Kubelet has no knowledge of the hypervisor or infrastructure layer. Introducing such a call would violate the single-responsibility principle and couple the Kubelet to provider-specific infrastructure APIs. The correct model is for an external controller (which _does_ understand the infrastructure) to coordinate the physical hot-unplug after observing that the Kubelet has completed its graceful downscale (i.e., `CapacityConfigured` condition reaches `Accepted`). The KEP's Path A2 flow explicitly documents this coordination contract.
 
+* **Other Ways to Adjust Reservations on Resize:** Alternatives to `Node.Spec.ConfiguredKubeReserved`: (1) a formula in `KubeletConfiguration` (percentages or size tiers) that the Kubelet recomputes on resize; (2) a node-local file with the reservation; (3) also adding a `ConfiguredSystemReserved` field.
+
+  * _Why they were not chosen for Alpha:_ (1) The right reservation formula is provider-specific, and a percentage model is left as Future Work. (2) It has the same problem as other local configuration: an external controller can't drive it. (3) System-reserved covers the guest OS. With hypervisor-driven resize, the guest keeps the VM's maximum shape, so OS overhead doesn't follow the target size, while Kubelet and runtime overhead grows with pod density. A `ConfiguredSystemReserved` field can be added later if needed.
+
 ## Open Questions for Layer 2
 
 The following design questions remain open and must be resolved before Layer 2 implementation begins. They are recorded here so that the community can discuss them in parallel with the Layer 1 milestone.
