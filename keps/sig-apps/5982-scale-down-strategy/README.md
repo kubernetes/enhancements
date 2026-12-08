@@ -292,6 +292,14 @@ ecosystem:
   agent ([agent-substrate/substrate#198](https://github.com/agent-substrate/substrate/issues/198)).
   Which worker is busy is recorded in the project's own store, not on
   the pod, so no other controller can supply that opinion.
+- LWS uses the annotation for best-effort scale-down of DisaggregatedSet
+  Hash groups, temporarily overriding costs and restoring the original
+  values on surviving pods
+  ([kubernetes-sigs/lws#1173](https://github.com/kubernetes-sigs/lws/pull/1173)).
+- LabLabs' [pod-deletion-cost-controller](https://github.com/lablabs/pod-deletion-cost-controller)
+  writes zone-aware or age-based rankings into the same annotation. Its
+  one-algorithm-per-Deployment design is another potential source of
+  conflicting writes.
 - Scale-down can also leave pods poorly distributed with respect to
   their affinity and topology-spread constraints
   ([kubernetes/kubernetes#4301](https://github.com/kubernetes/kubernetes/issues/4301),
