@@ -248,7 +248,7 @@ demonstrate the interest in a KEP within the wider Kubernetes community.
 
 [experience reports]: https://github.com/golang/go/wiki/ExperienceReports
 -->
-Today, the ReplicaSet controller picks pods to delete with a fixed sort:
+Today, the ReplicaSet controller picks pods to delete with a [fixed sort](https://github.com/kubernetes/kubernetes/blob/1713caffe1c7b5c1a8c96d96864bafd21663cb15/pkg/controller/controller_utils.go#L835):
 unscheduled first, then by phase, readiness, pod-deletion-cost,
 co-location, time ready, restarts and age. That sort has no input from
 the controllers that know most about the pods.
