@@ -139,7 +139,8 @@ node routing, allowing the network to handle failover.
 - Changing `internalTrafficPolicy`.
 - Changing ClusterIP or NodePort behavior.
 - Defining how a LoadBalancer controller decides to set `Router` — that is an
-  implementation decision for Calico, Cilium, MetalLB, or other BGP speakers.
+  implementation decision for the LoadBalancer controller (Calico, Cilium,
+  MetalLB, etc.).
 
 ## Proposal
 
@@ -247,10 +248,10 @@ const (
     // should not install DROP or REJECT rules when no eligible endpoints exist.
     // Instead, the packet follows the node's routing table.
     //
-    // This mode is intended for BGP/anycast LoadBalancer controllers that
-    // advertise the IP as a routed address. The controller manages route
-    // advertisement and withdrawal; the proxy should not make independent
-    // reachability decisions.
+    // This mode is intended for LoadBalancer controllers that manage the IP
+    // as a routed address. The controller manages route advertisement and
+    // withdrawal; the proxy should not make independent reachability
+    // decisions.
     //
     // +featureGate=LoadBalancerIPModeRouter
     LoadBalancerIPModeRouter LoadBalancerIPMode = "Router"
@@ -465,8 +466,8 @@ Kubernetes CI.
 #### Beta
 
 - Feature gate enabled by default.
-- At least one BGP speaker (Calico, Cilium, or MetalLB) sets `Router` in
-  its LB controller.
+- At least one LoadBalancer controller (e.g. Calico, Cilium, or MetalLB)
+  sets `Router`.
 - No unresolved correctness or security issues.
 - User documentation.
 - Upgrade/downgrade behavior validated.
@@ -474,7 +475,7 @@ Kubernetes CI.
 #### GA
 
 - At least two releases of beta experience.
-- Multiple BGP speakers setting `Router`.
+- Multiple LoadBalancer controllers setting `Router`.
 - No unresolved API issues.
 
 ### Upgrade / Downgrade Strategy
