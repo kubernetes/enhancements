@@ -230,7 +230,7 @@ otherwise be lost:
 |------|------------|
 | `Router` set without a usable routing path | Traffic follows the routing table; if no route exists, standard IP routing behavior applies (e.g., ICMP unreachable). Document that the feature delegates to node networking. |
 | LB controller sets `Router` incorrectly | Only controllers with status write access can set it. Incorrect use degrades gracefully. |
-| Interaction with Gateway API | Gateway API implementations create a LoadBalancer Service per Gateway. The envoy-proxy pod is always an endpoint, so kube-proxy never triggers the no-endpoint path regardless of `ipMode`. See [Gateway API Interaction](#gateway-api-interaction). |
+| Interaction with Gateway API | Some Gateway API implementations create a LoadBalancer Service per Gateway. The envoy-proxy pod is always an endpoint, so kube-proxy never triggers the no-endpoint path regardless of `ipMode`. See [Gateway API Interaction](#gateway-api-interaction). |
 
 ## Design Details
 
