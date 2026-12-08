@@ -318,8 +318,8 @@ annotation makes this worse. With this KEP each actor writes its own
 object and the scores are summed, so the opinions combine instead of
 replacing each other.
 
-A second motivation is Graceful Node Shutdown. During a shutdown the
-kubelet terminates pods tier by tier and, from v1.39 ([KEP-2000](https://github.com/kubernetes/enhancements/issues/2000)), admits
+The preference model can also support Graceful Node Shutdown. During a shutdown the
+kubelet terminates pods tier by tier and, from v1.39 ([KEP-2000](https://github.com/kubernetes/enhancements/issues/2000)), is going to admit
 new pods only above the tier being terminated. The DaemonSet controller
 cannot see the tier, so it keeps creating pods the kubelet rejects
 ([KEP-6249](https://github.com/kubernetes/enhancements/issues/6249)). A kubelet-written preference with a rule such as "pods
