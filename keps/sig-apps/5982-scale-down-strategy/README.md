@@ -155,6 +155,7 @@ tags, and then generate with `hack/update-toc.sh`.
   - [Aggregated API server](#aggregated-api-server)
   - [On-demand request and response](#on-demand-request-and-response)
   - [Other ways to bind a preference to its workload](#other-ways-to-bind-a-preference-to-its-workload)
+  - [Historical proposals and related approaches](#historical-proposals-and-related-approaches)
 - [Infrastructure Needed (Optional)](#infrastructure-needed-optional)
 <!-- /toc -->
 
@@ -2349,6 +2350,19 @@ every request waits for the full deadline.
   Deployment pointing at the preference. Explicit opt-in, but it
   changes every workload API including CRDs (the Scale problem again)
   and has actors writing into user-owned specs.
+
+### Historical proposals and related approaches
+
+Earlier approaches generally give one actor control, embed policy in a
+controller, or repair placement after deletion:
+
+| Approach | References | Limitation |
+| --- | --- | --- |
+| Pod annotations | [Pod deletion cost](https://github.com/kubernetes/enhancements/blob/master/keps/sig-apps/2255-pod-cost/README.md), [Karpenter controller](https://github.com/kubernetes-sigs/karpenter/blob/main/designs/pod-deletion-cost-controller.md) | One value per pod, with no writer identity or shared aggregation. |
+| Caller-driven selection | [Explicit pod removal](https://github.com/kubernetes/kubernetes/issues/45509), [Scale deletion costs](https://github.com/kubernetes/kubernetes/issues/123541) | One caller supplies the selection or final costs, rather than independent standing inputs. |
+| Custom selectors and sorters | [Pod picker KEP](https://github.com/kubernetes/enhancements/pull/3190), [OpenKruise port](https://github.com/openkruise/kruise/issues/902), [Sorting pipeline](https://github.com/kubernetes/kubernetes/issues/107598) | Requires bespoke coordination and can put a synchronous service on the scale-down path. |
+| Controller or scheduler policies | [Fixed precedence](https://github.com/kubernetes/kubernetes/issues/3948), [Scheduler input](https://github.com/kubernetes/kubernetes/issues/4301), [Scoring plugins](https://github.com/kubernetes/kubernetes/issues/124306), [Consolidation sort](https://github.com/kubernetes/kubernetes/issues/138718) | Fixed or controller-local logic has no common API for independent writers. |
+| Rebalancing and topology workarounds | [Descheduler](https://github.com/kubernetes-sigs/descheduler#removepodsviolatingtopologyspreadconstraint), [Topology spread](https://github.com/kubernetes/kubernetes/issues/115911), [Zone balancing](https://github.com/kubernetes/kubernetes/issues/124149) | Repairs or approximates balance instead of aggregating preferences for the original scale-down. |
 
 ## Infrastructure Needed (Optional)
 
