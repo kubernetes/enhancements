@@ -290,6 +290,16 @@ ecosystem:
   agent ([agent-substrate/substrate#198](https://github.com/agent-substrate/substrate/issues/198)).
   Which worker is busy is recorded in the project's own store, not on
   the pod, so no other controller can supply that opinion.
+- Scale-down can also leave pods poorly distributed with respect to
+  their affinity and topology-spread constraints
+  ([kubernetes/kubernetes#4301](https://github.com/kubernetes/kubernetes/issues/4301),
+  [kubernetes/kubernetes#124306](https://github.com/kubernetes/kubernetes/issues/124306)).
+  Taking those constraints into account would let deletion preserve,
+  rather than weaken, the placement produced by the scheduler. A
+  descheduler could contribute this view by translating scores from its
+  active plugins into deletion preferences. It could use a threshold to
+  choose its own evictions, while ReplicaSet scale-down could use the
+  same preferences to keep pods balanced between descheduling runs.
 
 All of these are reasonable, and all want the same single number. Whoever
 writes last wins, the other opinion is lost without any error, and
