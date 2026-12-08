@@ -279,7 +279,6 @@ The behavior of `ipMode: Router` compared to the existing modes:
 
 |                                            | `VIP` (today)                     | `Proxy` (today)                    | `Router` (new)                                          |
 |--------------------------------------------|-----------------------------------|------------------------------------|---------------------------------------------------------|
-| Set by                                     | LB controller                     | LB controller                      | LB controller, only for anycast addresses               |
 | Packet arrives as                          | dst = LB IP:port                  | dst = nodeIP:nodePort or podIP     | dst = LB IP:port                                        |
 | Proxy programs DNAT for the IP             | yes                               | no (IP ignored)                    | yes                                                     |
 | Behavior when endpoints exist              | DNAT                              | n/a                                | DNAT (same as VIP)                                      |
