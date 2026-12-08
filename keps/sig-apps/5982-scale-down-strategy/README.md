@@ -97,7 +97,8 @@ tags, and then generate with `hack/update-toc.sh`.
     - [Story 4: Two actors, one answer](#story-4-two-actors-one-answer)
     - [Story 5: Custom workload controller as a consumer](#story-5-custom-workload-controller-as-a-consumer)
     - [Story 6: Zone-balanced scale-down](#story-6-zone-balanced-scale-down)
-    - [Story 7: The application knows which pods are idle](#story-7-the-application-knows-which-pods-are-idle)
+    - [Story 7: Coordinate scheduling and descheduling constraints](#story-7-coordinate-scheduling-and-descheduling-constraints)
+    - [Story 8: The application knows which pods are idle](#story-8-the-application-knows-which-pods-are-idle)
   - [Notes/Constraints/Caveats (Optional)](#notesconstraintscaveats-optional)
   - [Risks and Mitigations](#risks-and-mitigations)
 - [Design Details](#design-details)
@@ -440,7 +441,20 @@ As an application owner, I spread a Deployment across zones. I want a
 controller to score the pods in the fullest zones, so scale-down keeps
 the zones even.
 
-#### Story 7: The application knows which pods are idle
+#### Story 7: Coordinate scheduling and descheduling constraints
+
+As a cluster operator, I run a descheduler with plugins that evaluate
+topology spread, anti-affinity and node utilization. I want the
+descheduler to turn its active plugins' assessments into deletion
+preferences that can be combined with input from other controllers.
+The descheduler could use these scores with an eviction threshold,
+while ReplicaSet scale-down could consider the same preferences between
+descheduling runs. This gives scheduling and descheduling policies a
+common way to communicate their constraints and balance them against
+other deletion signals, instead of having each controller decide in
+isolation.
+
+#### Story 8: The application knows which pods are idle
 
 As the author of an agent runtime, I run a pool of warm worker pods as
 a Deployment behind an HPA. The HPA scales on the number of assigned
