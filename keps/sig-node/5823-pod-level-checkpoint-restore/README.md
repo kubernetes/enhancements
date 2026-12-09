@@ -391,9 +391,12 @@ Specific risks and mitigations:
 - Disk consumption. Large checkpoint artifacts can consume significant disk space. Size depends
   on the container root filesystem writable layer, the memory usage of running processes at the
   time of checkpointing, and any applied data compression, making precise estimation in advance
-  difficult. Checkpoint retention and deletion mechanisms and appropriate storage limits must be
-  configured in advance to prevent node disk pressure. A dedicated checkpoint lifecycle
-  management enhancement is planned.
+  difficult. This risk applies to both capture and restore: runtimes that unpack or stage
+  checkpoint data outside `checkpoint_path` during `RestorePod` can still exhaust node or
+  runtime root storage even when capture stays bounded under `output_path`. Checkpoint retention
+  and deletion mechanisms, bounded capture and restore staging storage, and appropriate storage
+  limits must be configured in advance to prevent node disk pressure. A dedicated checkpoint
+  lifecycle management enhancement is planned.
 
 - Denial of service via excessive checkpointing. Unrestricted checkpoint operations can exhaust
   node disk space. This risk also applies to the existing container-level checkpoint API. For
