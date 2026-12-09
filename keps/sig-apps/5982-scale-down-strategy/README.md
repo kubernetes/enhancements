@@ -222,9 +222,9 @@ this is the `controller.kubernetes.io/pod-deletion-cost` annotation. It
 holds one number per pod, so two controllers can only overwrite each
 other, and changing it means one PATCH per pod.
 
-The main problem this KEP solves is that overwrite. Each actor gets its
-own object, and a controller combines them, so every actor is heard and
-none can erase another.
+The main problem this KEP solves is controllers overwriting each
+other's preferences. Each actor gets its own object, and a controller
+combines them, so every actor is heard and none can erase another.
 
 This KEP adds an API in the `lifecycle.k8s.io` group:
 
