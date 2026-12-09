@@ -1,0 +1,94 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="720" viewBox="0 0 1280 720" font-family="Helvetica, Arial, sans-serif">
+  <defs>
+    <marker id="arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="5" markerHeight="5" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#d93025"/>
+    </marker>
+    <marker id="arrg" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#777"/>
+    </marker>
+  </defs>
+  <rect width="1280" height="720" fill="#ffffff"/>
+
+  <text x="40" y="46" font-size="26" font-weight="700" fill="#1a1a1a">Today: every node agent receives every Pod write, in full</text>
+  <text x="40" y="76" font-size="16" fill="#555">Example: a CNI agent on every node watches all Pods (and all Nodes) but reads only a few fields</text>
+
+  <!-- etcd -->
+  <rect x="40" y="300" width="120" height="90" rx="10" fill="#f2f2f2" stroke="#888" stroke-width="1.5"/>
+  <text x="100" y="351" font-size="18" font-weight="700" text-anchor="middle" fill="#333">etcd</text>
+  <line x1="160" y1="345" x2="216" y2="345" stroke="#777" stroke-width="2.5" marker-end="url(#arrg)"/>
+
+  <!-- apiserver -->
+  <rect x="220" y="110" width="420" height="480" rx="14" fill="#eef3fd" stroke="#326CE5" stroke-width="2"/>
+  <text x="240" y="140" font-size="18" font-weight="700" fill="#326CE5">kube-apiserver</text>
+  <rect x="245" y="158" width="370" height="412" rx="10" fill="#ffffff" stroke="#326CE5" stroke-width="1.5"/>
+  <text x="262" y="184" font-size="15" font-weight="700" fill="#333">watch cache: full Pod objects</text>
+
+  <!-- pod card -->
+  <rect x="268" y="198" width="324" height="320" rx="6" fill="#fafafa" stroke="#bbb"/>
+  <g font-family="Menlo, Courier New, monospace" font-size="13.5">
+    <rect x="276" y="250" width="308" height="20" fill="#dff0bf"/>
+    <rect x="276" y="272" width="308" height="20" fill="#dff0bf"/>
+    <rect x="276" y="360" width="308" height="20" fill="#dff0bf"/>
+    <rect x="276" y="448" width="308" height="20" fill="#dff0bf"/>
+    <rect x="276" y="470" width="308" height="20" fill="#dff0bf"/>
+    <rect x="276" y="492" width="308" height="20" fill="#dff0bf"/>
+    <text x="282" y="220" fill="#333">kind: Pod</text>
+    <text x="282" y="242" fill="#333">metadata.name/namespace/uid</text>
+    <text x="282" y="264" fill="#1a1a1a">metadata.labels</text>
+    <text x="282" y="286" fill="#1a1a1a">annotations[pod-networks]</text>
+    <text x="282" y="308" fill="#999">annotations[… 20 more]</text>
+    <text x="282" y="330" fill="#999">metadata.managedFields</text>
+    <text x="282" y="352" fill="#999">spec.containers[…]</text>
+    <text x="282" y="374" fill="#1a1a1a">spec.nodeName</text>
+    <text x="282" y="396" fill="#999">spec.volumes[…]</text>
+    <text x="282" y="418" fill="#999">status.conditions[…]</text>
+    <text x="282" y="440" fill="#999">status.containerStatuses[…]</text>
+    <text x="282" y="462" fill="#1a1a1a">status.phase</text>
+    <text x="282" y="484" fill="#1a1a1a">status.podIPs</text>
+    <text x="282" y="506" fill="#1a1a1a">status.hostIP</text>
+  </g>
+  <rect x="268" y="532" width="14" height="14" fill="#dff0bf" stroke="#9cc45a"/>
+  <text x="290" y="544" font-size="13" fill="#333">fields the CNI agent reads: ~1 KB of a ~12 KB Pod</text>
+
+  <!-- fan-out arrows -->
+  <g stroke="#d93025" stroke-width="5" fill="none" marker-end="url(#arr)">
+    <path d="M640,350 C760,350 780,158 896,158"/>
+    <path d="M640,350 C760,350 780,258 896,258"/>
+    <path d="M640,350 C760,350 780,358 896,358"/>
+    <path d="M640,350 C760,350 780,512 896,512"/>
+  </g>
+  <rect x="900" y="566" width="340" height="34" rx="6" fill="#ffffff" stroke="#d93025"/>
+  <text x="1070" y="588" font-size="14" font-weight="700" text-anchor="middle" fill="#d93025">every Pod write → every node, full Pod each time</text>
+
+  <!-- nodes -->
+  <g font-size="14" fill="#333">
+    <rect x="900" y="120" width="340" height="76" rx="8" fill="#fff" stroke="#555" stroke-width="1.5"/>
+    <text x="916" y="146" font-weight="700">node-1</text>
+    <text x="916" y="168">CNI agent → Pod informer (all Pods)</text>
+    <text x="916" y="186" fill="#d93025">stores full Pods, uses ~6 fields</text>
+
+    <rect x="900" y="220" width="340" height="76" rx="8" fill="#fff" stroke="#555" stroke-width="1.5"/>
+    <text x="916" y="246" font-weight="700">node-2</text>
+    <text x="916" y="268">CNI agent → Pod informer (all Pods)</text>
+    <text x="916" y="286" fill="#d93025">stores full Pods, uses ~6 fields</text>
+
+    <rect x="900" y="320" width="340" height="76" rx="8" fill="#fff" stroke="#555" stroke-width="1.5"/>
+    <text x="916" y="346" font-weight="700">node-3</text>
+    <text x="916" y="368">CNI agent → Pod informer (all Pods)</text>
+    <text x="916" y="386" fill="#d93025">stores full Pods, uses ~6 fields</text>
+
+    <text x="1070" y="440" font-size="26" text-anchor="middle" fill="#888">⋮</text>
+
+    <rect x="900" y="474" width="340" height="76" rx="8" fill="#fff" stroke="#555" stroke-width="1.5"/>
+    <text x="916" y="500" font-weight="700">node-N</text>
+    <text x="916" y="522">CNI agent → Pod informer (all Pods)</text>
+    <text x="916" y="540" fill="#d93025">stores full Pods, uses ~6 fields</text>
+  </g>
+
+  <!-- caption -->
+  <g font-size="15" fill="#333">
+    <text x="40" y="628">• N nodes × W Pod writes/s = N × W watch events, each carrying the whole Pod.</text>
+    <text x="40" y="654">• An agent acts on 2–3 of a Pod's ~20 lifetime writes: about 85–90% of the events it receives change nothing it reads.</text>
+    <text x="40" y="680">• Serialization is already shared per event; bytes sent, TLS, load balancer and client decode still grow with N × events × size.</text>
+  </g>
+</svg>
