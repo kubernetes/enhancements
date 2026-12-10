@@ -152,19 +152,19 @@ checklist items _must_ be updated for the enhancement to be released.
 
 Items marked with (R) are required *prior to targeting to a milestone / release*.
 
-- [ ] (R) Enhancement issue in release milestone, which links to KEP dir in [kubernetes/enhancements] (not the initial KEP PR)
-- [ ] (R) KEP approvers have approved the KEP status as `implementable`
-- [ ] (R) Design details are appropriately documented
-- [ ] (R) Test plan is in place, giving consideration to SIG Architecture and SIG Testing input (including test refactors)
+- [x] (R) Enhancement issue in release milestone, which links to KEP dir in [kubernetes/enhancements] (not the initial KEP PR)
+- [x] (R) KEP approvers have approved the KEP status as `implementable`
+- [x] (R) Design details are appropriately documented
+- [x] (R) Test plan is in place, giving consideration to SIG Architecture and SIG Testing input (including test refactors)
   - [ ] e2e Tests for all Beta API Operations (endpoints)
   - [ ] (R) Ensure GA e2e tests meet requirements for [Conformance Tests](https://github.com/kubernetes/community/blob/master/contributors/devel/sig-architecture/conformance-tests.md) 
   - [ ] (R) Minimum Two Week Window for GA e2e tests to prove flake free
-- [ ] (R) Graduation criteria is in place
+- [x] (R) Graduation criteria is in place
   - [ ] (R) [all GA Endpoints](https://github.com/kubernetes/community/pull/1806) must be hit by [Conformance Tests](https://github.com/kubernetes/community/blob/master/contributors/devel/sig-architecture/conformance-tests.md) 
 - [ ] (R) Production readiness review completed
 - [ ] (R) Production readiness review approved
-- [ ] "Implementation History" section is up-to-date for milestone
-- [ ] User-facing documentation has been created in [kubernetes/website], for publication to [kubernetes.io]
+- [x] "Implementation History" section is up-to-date for milestone
+- [x] User-facing documentation has been created in [kubernetes/website], for publication to [kubernetes.io]
 - [ ] Supporting documentation—e.g., additional design documents, links to mailing list discussions/SIG meetings, relevant PRs/issues, release notes
 
 <!--
@@ -1088,12 +1088,19 @@ This section must be completed when targeting alpha to a release.
 
 ###### How can this feature be enabled / disabled in a live cluster?
 
-- [X] Feature gate (also fill in values in `kep.yaml`)
-  - Feature gate name: CompatibilityVersions
+- [ ] Feature gate (also fill in values in `kep.yaml`)
+  - Feature gate name:
   - Components depending on the feature gate:
-    - kube-apiserver
-    - kube-controller-manager
-    - kube-scheduler
+- [X] Other
+  - Describe the mechanism: The `CompatibilityVersions` feature gate originally
+    planned for alpha was never added. The feature is controlled by the
+    `--emulated-version` and `--min-compatibility-version` flags of
+    kube-apiserver, kube-controller-manager and kube-scheduler. When the flags
+    are unset, the components behave as they did before this enhancement.
+  - Will enabling / disabling the feature require downtime of the control
+    plane? Yes, changing the flags requires restarting the component.
+  - Will enabling / disabling the feature require downtime or reprovisioning
+    of a node? No.
 
 
 ###### Does enabling the feature change any default behavior?
@@ -1106,9 +1113,8 @@ No other default behavior is changed.
 
 ###### Can the feature be disabled once it has been enabled (i.e. can we roll back the enablement)?
 
-Yes. Note that when the `--emulation-version` or `--min-compatibility-version` flags is
-set, the feature flag must be turned on (when feature is in Alpha). So to
-disable the feature, the flag must also be removed.
+Yes, by removing the `--emulated-version` and `--min-compatibility-version`
+flags and restarting the component.
 
 ###### What happens if we reenable the feature if it was previously rolled back?
 
@@ -1386,6 +1392,32 @@ Major milestones might include:
 - the version of Kubernetes where the KEP graduated to general availability
 - when the KEP was retired or superseded
 -->
+
+- 2023-12-01: KEP created.
+- 2024-02-09: KEP merged and marked `implementable`
+  ([#4395](https://github.com/kubernetes/enhancements/pull/4395),
+  [#4502](https://github.com/kubernetes/enhancements/pull/4502)).
+- v1.31: Alpha. Emulation version support for the N-1 minor version and
+  versioned feature gates
+  ([kubernetes #122891](https://github.com/kubernetes/kubernetes/pull/122891),
+  [#125769](https://github.com/kubernetes/kubernetes/pull/125769),
+  [#125778](https://github.com/kubernetes/kubernetes/pull/125778),
+  [#125941](https://github.com/kubernetes/kubernetes/pull/125941)).
+  The flag described in this KEP as `--emulation-version` was released as
+  `--emulated-version`.
+- v1.33: Beta. Emulation version range extended to N-3
+  ([kubernetes #128279](https://github.com/kubernetes/kubernetes/pull/128279));
+  all existing features migrated to versioned feature gates
+  ([kubernetes #125031](https://github.com/kubernetes/kubernetes/issues/125031)).
+- v1.34: Added the `version_info` metric reporting the binary, emulation and
+  min compatibility versions of a component
+  ([kubernetes #131842](https://github.com/kubernetes/kubernetes/pull/131842)),
+  and warnings when alpha features are used together with an emulated version
+  ([kubernetes #132276](https://github.com/kubernetes/kubernetes/pull/132276)).
+- v1.35: Stable. `--min-compatibility-version` flag added to the control plane
+  components
+  ([kubernetes #133980](https://github.com/kubernetes/kubernetes/pull/133980)).
+- 2026-12: KEP marked `implemented`.
 
 ## Drawbacks
 
