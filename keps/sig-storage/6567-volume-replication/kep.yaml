@@ -1,0 +1,31 @@
+title: Volume Replication
+kep-number: 6567
+authors:
+  - "@nixpanic"
+owning-sig: sig-storage
+participating-sigs:
+status: provisional
+creation-date: 2026-12-10
+reviewers:
+  - TBD
+approvers:
+  - TBD
+
+see-also:
+  - "/keps/sig-storage/177-volume-snapshot"
+replaces:
+
+# Target maturity and milestone for the current draft.
+stage: alpha
+latest-milestone: "v1.39"
+
+milestone:
+  alpha: "v1.39"
+  beta: "TBD"
+  stable: "TBD"
+
+# Out-of-tree CRDs + controller/sidecar for alpha; no in-tree feature gate expected.
+feature-gates:
+disable-supported: true
+
+metrics:
