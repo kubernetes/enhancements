@@ -8,7 +8,7 @@ owning-sig: sig-scheduling
 participating-sigs:
   - sig-node
   - sig-autoscaling
-status: implementable
+status: implemented
 creation-date: 2024-09-25
 reviewers:
   - "@pohly"
