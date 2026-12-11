@@ -17,11 +17,11 @@ see-also:
 creation-date: "2024-09-09"
 status: implementable
 stage: stable
-latest-milestone: "v1.38"
+latest-milestone: "v1.39"
 milestone:
   alpha: "v1.33"
   beta: "v1.34"
-  stable: "v1.38"
+  stable: "v1.39"
 feature-gates:
 - name: KubeletServiceAccountTokenForCredentialProviders
   components:
