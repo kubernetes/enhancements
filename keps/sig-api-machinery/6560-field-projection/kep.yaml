@@ -1,0 +1,34 @@
+title: Field Projection for LIST and WATCH
+kep-number: 6560
+authors:
+  - "@alaypatel07"
+owning-sig: sig-api-machinery
+participating-sigs:
+  - sig-scalability
+  - sig-network
+status: provisional
+creation-date: 2026-12-08
+reviewers:
+  - TBD
+approvers:
+  - TBD
+see-also:
+  - "/keps/sig-api-machinery/5958-client-opt-out-managedfields"
+  - "/keps/sig-api-machinery/1152-less-object-serializations"
+  - "/keps/sig-api-machinery/2340-Consistent-reads-from-cache"
+  - "/keps/sig-api-machinery/3157-watch-list"
+stage: alpha
+latest-milestone: "v1.39" # TBD
+milestone:
+  alpha: "v1.39" # TBD
+feature-gates:
+  - name: FieldViews
+    components:
+      - kube-apiserver
+disable-supported: true
+metrics:
+  - apiserver_field_view_events_total
+  - apiserver_field_view_watchers
+  - apiserver_field_view_cache_bytes
+  - apiserver_field_view_trim_duration_seconds
+  - apiserver_field_view_errors_total

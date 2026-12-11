@@ -1,0 +1,115 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="720" viewBox="0 0 1280 720" font-family="Helvetica, Arial, sans-serif">
+  <defs>
+    <marker id="arrv" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#4d8a00"/>
+    </marker>
+    <marker id="arrg" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#777"/>
+    </marker>
+    <marker id="arrb" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#326CE5"/>
+    </marker>
+  </defs>
+  <rect width="1280" height="720" fill="#ffffff"/>
+
+  <text x="40" y="46" font-size="26" font-weight="700" fill="#1a1a1a">With FieldViews: one trimmed view cache, shared by every agent</text>
+  <text x="40" y="76" font-size="16" fill="#555">The admin defines a view once; agents ask for it by name; the API server trims once per event and skips events that change no kept field</text>
+
+  <!-- etcd -->
+  <rect x="40" y="300" width="120" height="90" rx="10" fill="#f2f2f2" stroke="#888" stroke-width="1.5"/>
+  <text x="100" y="351" font-size="18" font-weight="700" text-anchor="middle" fill="#333">etcd</text>
+  <line x1="160" y1="345" x2="196" y2="345" stroke="#777" stroke-width="2.5" marker-end="url(#arrg)"/>
+
+  <!-- apiserver -->
+  <rect x="200" y="100" width="550" height="500" rx="14" fill="#eef3fd" stroke="#326CE5" stroke-width="2"/>
+  <text x="220" y="130" font-size="18" font-weight="700" fill="#326CE5">kube-apiserver</text>
+
+  <!-- watch cache -->
+  <rect x="222" y="200" width="200" height="250" rx="10" fill="#fff" stroke="#326CE5" stroke-width="1.5"/>
+  <text x="322" y="226" font-size="15" font-weight="700" text-anchor="middle" fill="#333">watch cache</text>
+  <text x="322" y="246" font-size="13" text-anchor="middle" fill="#555">full Pods (unchanged)</text>
+  <g fill="#fafafa" stroke="#bbb">
+    <rect x="262" y="270" width="120" height="150" rx="5"/>
+    <rect x="254" y="278" width="120" height="150" rx="5"/>
+    <rect x="246" y="286" width="120" height="150" rx="5"/>
+  </g>
+  <text x="306" y="360" font-size="13" text-anchor="middle" fill="#777">Pod ~12 KB</text>
+
+  <!-- FieldView object -->
+  <rect x="470" y="112" width="262" height="70" rx="8" fill="#fff8e6" stroke="#c98a00" stroke-width="1.5"/>
+  <text x="484" y="136" font-size="14" font-weight="700" fill="#7a5400">FieldView: ovn-pod-network</text>
+  <text x="484" y="156" font-size="12.5" fill="#7a5400">admin-defined list of kept fields</text>
+  <text x="484" y="173" font-size="12.5" fill="#7a5400">at most 10 views per resource</text>
+  <line x1="600" y1="182" x2="600" y2="196" stroke="#c98a00" stroke-width="2"/>
+
+  <!-- view cache -->
+  <rect x="470" y="200" width="262" height="250" rx="10" fill="#fff" stroke="#4d8a00" stroke-width="2"/>
+  <text x="601" y="226" font-size="15" font-weight="700" text-anchor="middle" fill="#333">view cache</text>
+  <text x="601" y="246" font-size="13" text-anchor="middle" fill="#555">trimmed Pods ~1 KB</text>
+  <rect x="492" y="260" width="218" height="172" rx="5" fill="#f4faea" stroke="#9cc45a"/>
+  <g font-family="Menlo, Courier New, monospace" font-size="12.5" fill="#1a1a1a">
+    <text x="502" y="282">name/namespace/uid/rv</text>
+    <text x="502" y="304">metadata.labels</text>
+    <text x="502" y="326">annotations[pod-networks]</text>
+    <text x="502" y="348">spec.nodeName</text>
+    <text x="502" y="370">status.phase</text>
+    <text x="502" y="392">status.podIPs</text>
+    <text x="502" y="414">status.hostIP</text>
+  </g>
+
+  <!-- trim arrow -->
+  <line x1="422" y1="325" x2="466" y2="325" stroke="#4d8a00" stroke-width="3" marker-end="url(#arrv)"/>
+  <rect x="446" y="462" width="286" height="52" rx="6" fill="#fff" stroke="#4d8a00"/>
+  <text x="589" y="484" font-size="13.5" text-anchor="middle" fill="#2f5a00">trimmed once per event, not per client</text>
+  <text x="589" y="503" font-size="13.5" text-anchor="middle" fill="#2f5a00">no event when no kept field changed</text>
+
+  <!-- full watch path for other clients -->
+  <polyline points="322,450 322,560 896,560" fill="none" stroke="#326CE5" stroke-width="2.5" marker-end="url(#arrb)"/>
+
+  <!-- view arrows -->
+  <g stroke="#4d8a00" stroke-width="2.5" fill="none" marker-end="url(#arrv)">
+    <path d="M732,325 C810,325 820,155 896,155"/>
+    <path d="M732,325 C810,325 820,250 896,250"/>
+    <path d="M732,325 C810,325 820,345 896,345"/>
+    <path d="M732,325 C810,325 820,457 896,457"/>
+  </g>
+  <rect x="760" y="498" width="128" height="48" rx="6" fill="#fff" stroke="#4d8a00"/>
+  <text x="824" y="518" font-size="13" text-anchor="middle" fill="#2f5a00">relevant changes</text>
+  <text x="824" y="537" font-size="13" text-anchor="middle" fill="#2f5a00">only, ~1 KB each</text>
+
+  <!-- nodes -->
+  <g font-size="13.5" fill="#333">
+    <rect x="900" y="118" width="340" height="74" rx="8" fill="#fff" stroke="#555" stroke-width="1.5"/>
+    <text x="916" y="142" font-weight="700">node-1 · CNI agent → Pod informer</text>
+    <text x="916" y="162" font-family="Menlo, Courier New, monospace" font-size="12">Accept: …;view=ovn-pod-network,</text>
+    <text x="916" y="180" font-family="Menlo, Courier New, monospace" font-size="12">        &lt;fallback: full object&gt;</text>
+
+    <rect x="900" y="213" width="340" height="74" rx="8" fill="#fff" stroke="#555" stroke-width="1.5"/>
+    <text x="916" y="237" font-weight="700">node-2 · CNI agent → Pod informer</text>
+    <text x="916" y="257" font-family="Menlo, Courier New, monospace" font-size="12">Accept: …;view=ovn-pod-network,</text>
+    <text x="916" y="275" font-family="Menlo, Courier New, monospace" font-size="12">        &lt;fallback: full object&gt;</text>
+
+    <rect x="900" y="308" width="340" height="74" rx="8" fill="#fff" stroke="#555" stroke-width="1.5"/>
+    <text x="916" y="332" font-weight="700">node-3 · CNI agent → Pod informer</text>
+    <text x="916" y="352" font-family="Menlo, Courier New, monospace" font-size="12">Accept: …;view=ovn-pod-network,</text>
+    <text x="916" y="370" font-family="Menlo, Courier New, monospace" font-size="12">        &lt;fallback: full object&gt;</text>
+
+    <text x="1070" y="408" font-size="24" text-anchor="middle" fill="#888">⋮</text>
+
+    <rect x="900" y="420" width="340" height="74" rx="8" fill="#fff" stroke="#555" stroke-width="1.5"/>
+    <text x="916" y="444" font-weight="700">node-N · CNI agent → Pod informer</text>
+    <text x="916" y="464" font-family="Menlo, Courier New, monospace" font-size="12">Accept: …;view=ovn-pod-network,</text>
+    <text x="916" y="482" font-family="Menlo, Courier New, monospace" font-size="12">        &lt;fallback: full object&gt;</text>
+
+    <rect x="900" y="524" width="340" height="66" rx="8" fill="#fff" stroke="#326CE5" stroke-width="1.5"/>
+    <text x="916" y="550" font-weight="700">controllers that need whole Pods</text>
+    <text x="916" y="572" fill="#326CE5">normal watch, full objects, unchanged</text>
+  </g>
+
+  <!-- caption -->
+  <g font-size="15" fill="#333">
+    <text x="40" y="640">• Cost per event is one trim and one compare per view, independent of the number of agents; one encoding of each trimmed object is reused.</text>
+    <text x="40" y="666">• Out-of-tree prototype (100 agents, 20k synthetic Pods), per agent: 38 → 8 events/s, initial LIST 83.5 → 4.7 MB, sync 30.9 → 0.6 s;</text>
+    <text x="52" y="690">API server CPU over baseline for all agents +0.63 → +0.15 cores.</text>
+  </g>
+</svg>
