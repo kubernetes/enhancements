@@ -1,0 +1,24 @@
+title: Etcd Storage Pools
+kep-number: 6546
+authors:
+  - "@jpbetz"
+owning-sig: sig-api-machinery
+participating-sigs:
+  - sig-etcd
+status: implementable
+creation-date: 2026-12-04
+reviewers:
+  - TBD
+approvers:
+  - TBD
+stage: alpha
+latest-milestone: "v1.39"
+milestone:
+  alpha: "v1.39"
+feature-gates:
+  - name: CustomResourceStoragePools
+    components:
+      - kube-apiserver
+disable-supported: true
+metrics:
+  - apiserver_storage_pool_healthy
