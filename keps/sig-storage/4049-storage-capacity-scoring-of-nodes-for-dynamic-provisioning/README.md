@@ -150,7 +150,7 @@ Items marked with (R) are required *prior to targeting to a milestone / release*
 - [X] (R) Test plan is in place, giving consideration to SIG Architecture and SIG Testing input (including test refactors)
   - [ ] e2e Tests for all Beta API Operations (endpoints)
   - [X] (R) Ensure GA e2e tests meet requirements for [Conformance Tests](https://github.com/kubernetes/community/blob/master/contributors/devel/sig-architecture/conformance-tests.md)
-  - [X] (R) Minimum Two Week Window for GA e2e tests to prove flake free
+  - [ ] (R) Minimum Two Week Window for GA e2e tests to prove flake free
 - [X] (R) Graduation criteria is in place
   - [X] (R) [all GA Endpoints](https://github.com/kubernetes/community/pull/1806) must be hit by [Conformance Tests](https://github.com/kubernetes/community/blob/master/contributors/devel/sig-architecture/conformance-tests.md) within one minor version of promotion to GA
 - [ ] (R) Production readiness review completed
@@ -541,25 +541,27 @@ This can inform certain test coverage improvements that we want to do before
 extending the production code to implement this enhancement.
 -->
 
-The following unit tests have been written. Most are already merged
-into the master branch; a minor fix is under review in
-[kubernetes/kubernetes#138497](https://github.com/kubernetes/kubernetes/pull/138497).
+The following unit tests cover the scoring for dynamic provisioning:
 
-- [`TestVolumeBinding/storage_capacity_score`](https://github.com/kubernetes/kubernetes/blob/ba49c893f28512d8e134211afa57a854d2ed00c7/pkg/scheduler/framework/plugins/volumebinding/volume_binding_test.go#L738):
+- [`TestVolumeBinding/storage_capacity_score`](https://github.com/kubernetes/kubernetes/blob/3596eb69d25147bd790810090712c79f02426b90/pkg/scheduler/framework/plugins/volumebinding/volume_binding_test.go#L919):
   Are the scores assigned to nodes for dynamic provisioning appropriate
   for the amount of free space?
-- [`TestVolumeBinding/storage_capacity_score_with_static_binds`](https://github.com/kubernetes/kubernetes/blob/ba49c893f28512d8e134211afa57a854d2ed00c7/pkg/scheduler/framework/plugins/volumebinding/volume_binding_test.go#L779):
+- [`TestVolumeBinding/storage_capacity_score_with_static_binds`](https://github.com/kubernetes/kubernetes/blob/3596eb69d25147bd790810090712c79f02426b90/pkg/scheduler/framework/plugins/volumebinding/volume_binding_test.go#L960):
   Are the amount of free space score of nodes for dynamic provisioning
   and the Static Bindings score both functional?
-- [`TestVolumeBinding/dynamic_provisioning_with_multiple_PVCs_of_the_same_StorageClass`](https://github.com/kubernetes/kubernetes/blob/ba49c893f28512d8e134211afa57a854d2ed00c7/pkg/scheduler/framework/plugins/volumebinding/volume_binding_test.go#L852):
+- [`TestVolumeBinding/dynamic_provisioning_with_multiple_PVCs_of_the_same_StorageClass`](https://github.com/kubernetes/kubernetes/blob/3596eb69d25147bd790810090712c79f02426b90/pkg/scheduler/framework/plugins/volumebinding/volume_binding_test.go#L1033):
   Are multiple PVCs of the same StorageClass correctly handled in
   scoring, with their total requested storage accounted for?
-- [`TestVolumeBinding/prefer_node_with_least_allocatable`](https://github.com/kubernetes/kubernetes/blob/ba49c893f28512d8e134211afa57a854d2ed00c7/pkg/scheduler/framework/plugins/volumebinding/volume_binding_test.go#L887):
+- [`TestVolumeBinding/prefer_node_with_least_allocatable`](https://github.com/kubernetes/kubernetes/blob/3596eb69d25147bd790810090712c79f02426b90/pkg/scheduler/framework/plugins/volumebinding/volume_binding_test.go#L1068):
   When configured to prefer the node with the least available storage,
   is the pod placed on the node with the least available capacity?
-- [`TestVolumeBinding/prefer_node_with_maximum_allocatable`](https://github.com/kubernetes/kubernetes/blob/ba49c893f28512d8e134211afa57a854d2ed00c7/pkg/scheduler/framework/plugins/volumebinding/volume_binding_test.go#L941):
+- [`TestVolumeBinding/prefer_node_with_maximum_allocatable`](https://github.com/kubernetes/kubernetes/blob/3596eb69d25147bd790810090712c79f02426b90/pkg/scheduler/framework/plugins/volumebinding/volume_binding_test.go#L1122):
   Does the default `Shape` setting configure scoring to prefer the node
   with the most available storage?
+
+[kubernetes/kubernetes#143949](https://github.com/kubernetes/kubernetes/pull/143949)
+adds a test case for a `CSIStorageCapacity` object that has
+`maximumVolumeSize` but no `capacity` (see [Troubleshooting](#troubleshooting)).
 
 ##### Integration tests
 
@@ -587,7 +589,7 @@ This can be done with:
 
 The scoring function is tested in test/integration/volumescheduling/storage_capacity_scoring_test.go.
 
-- [test/integration/volumescheduling/storage_capacity_scoring_test.go](https://github.com/kubernetes/kubernetes/blob/89900005eed1fdfe3060680bddb69ea2a17ede22/test/integration/volumescheduling/storage_capacity_scoring_test.go): [integration master](https://testgrid.k8s.io/sig-release-master-blocking#integration-master&include-filter-by-regex=volumescheduling)
+- [test/integration/volumescheduling/storage_capacity_scoring_test.go](https://github.com/kubernetes/kubernetes/blob/3596eb69d25147bd790810090712c79f02426b90/test/integration/volumescheduling/storage_capacity_scoring_test.go): [integration master](https://testgrid.k8s.io/sig-release-master-blocking#integration-master&include-filter-by-regex=volumescheduling)
 
 ##### e2e tests
 
@@ -606,7 +608,7 @@ We expect no non-infra related flakes in the last month as a GA graduation crite
 If e2e tests are not necessary or useful, explain why.
 -->
 
-The following e2e tests are under review in [kubernetes/kubernetes#138497](https://github.com/kubernetes/kubernetes/pull/138497):
+The following e2e tests are in [test/e2e/storage/csimock/csi_storage_capacity_scoring.go](https://github.com/kubernetes/kubernetes/blob/3596eb69d25147bd790810090712c79f02426b90/test/e2e/storage/csimock/csi_storage_capacity_scoring.go):
 
 - When only static provisioning is available, or a mixture of static provisioning and dynamic provisioning is available:
   - Does it pass traditional tests?
@@ -615,6 +617,15 @@ The following e2e tests are under review in [kubernetes/kubernetes#138497](https
   - When `VolumeBindingArgs` is set to "Prefer a node with the maximum allocatable", is the Pod placed on the node with the largest available space?
   - Does the Pod placement fail if no node meets the requested size?
   - Even when the Pod is recreated, is the placement in the node performed as expected above?
+
+These tests were labeled `[Feature:StorageCapacityScoring]` and were not run by
+the default e2e jobs. [kubernetes/kubernetes#144486](https://github.com/kubernetes/kubernetes/pull/144486)
+removes this label so that they run in the default e2e jobs.
+
+<!-- TODO: add testgrid links once kubernetes/kubernetes#144486 is merged and the tests show up in testgrid. -->
+
+No conformance tests are added, because the scoring only takes effect with a CSI
+driver that sets `StorageCapacity: true`, which a conformant cluster is not required to have.
 
 ### Graduation Criteria
 
@@ -703,6 +714,8 @@ in back-to-back releases.
 #### GA
 
 - No users complaining about the new behavior
+- All issues reported during beta are resolved
+  ([kubernetes/kubernetes#143948](https://github.com/kubernetes/kubernetes/issues/143948))
 
 ### Upgrade / Downgrade Strategy
 
@@ -727,6 +740,12 @@ enhancement:
    - Any Pods created after the upgrade will still exist, but their scheduling will no longer take storage capacity into account, potentially leading to less optimal placement.
    - No additional changes to invocations or configurations are required, but administrators should be aware that the enhanced scheduling capabilities will be lost.
 
+3. Upgrading to the GA release (v1.39):
+   - The `StorageCapacityScoring` feature gate can no longer be disabled.
+     Clusters that disabled it can keep the previous behavior by disabling the
+     `score` extension point of the `VolumeBinding` plugin in the
+     kube-scheduler configuration.
+
 ### Version Skew Strategy
 
 <!--
@@ -743,10 +762,8 @@ enhancement:
 -->
 
 This enhancement is confined to the `kube-scheduler` component.
-A `kube-scheduler` at n-1 (without the `StorageCapacityScoring`
-feature gate) reverts to the current scoring behavior — scoring for
-VolumeBinding based on static provisioning only. This is acceptable
-and identical to the previous behavior. No changes are made to
+At GA, a `kube-scheduler` at n-1 (v1.38) has the feature gate enabled by
+default, so the behavior is the same. No changes are made to
 `kubelet`, `kube-proxy`, `kube-controller-manager`, or any
 node-level components (CSI, CRI, or CNI).
 
@@ -809,6 +826,9 @@ automations, so be extremely careful here.
 
 Yes, this feature can be disabled after it has been enabled by setting the feature gate to false again. In doing so, the scoring for VolumeBinding will revert to the current method. This change won't affect the behavior of existing Pods.
 
+At GA (v1.39), the feature gate is locked to `true` and can no longer be
+disabled. See [Upgrade / Downgrade Strategy](#upgrade--downgrade-strategy).
+
 <!--
 Describe the consequences on existing workloads (e.g., if this is a runtime
 feature, can it break the existing applications?).
@@ -841,8 +861,8 @@ Yes. The unit tests in `TestVolumeBinding` cover both cases:
   `Skip` for dynamic-provisioning-only scenarios, meaning behavior
   reverts to static provisioning scoring only.
 
-[scoring-test]: https://github.com/kubernetes/kubernetes/blob/c2e3492837be213a2ffc143bb81588d20df91247/pkg/scheduler/framework/plugins/volumebinding/volume_binding_test.go#L738
-[no-match-test]: https://github.com/kubernetes/kubernetes/blob/c2e3492837be213a2ffc143bb81588d20df91247/pkg/scheduler/framework/plugins/volumebinding/volume_binding_test.go#L198
+[scoring-test]: https://github.com/kubernetes/kubernetes/blob/3596eb69d25147bd790810090712c79f02426b90/pkg/scheduler/framework/plugins/volumebinding/volume_binding_test.go#L919
+[no-match-test]: https://github.com/kubernetes/kubernetes/blob/3596eb69d25147bd790810090712c79f02426b90/pkg/scheduler/framework/plugins/volumebinding/volume_binding_test.go#L199
 
 <!--
 The e2e framework does not currently support enabling or disabling feature
@@ -902,7 +922,7 @@ are missing a bunch of machinery and tooling and can't do that now.
 
 ###### Is the rollout accompanied by any deprecations and/or removals of features, APIs, fields of API types, flags, etc.?
 
-Yes, the `VolumeCapacityPriority` feature gate is deprecated in favor of the new `StorageCapacityScoring` feature gate.
+Yes, the `VolumeCapacityPriority` feature gate was replaced by the `StorageCapacityScoring` feature gate in v1.33 and has been removed.
 
 <!--
 Even if applying deprecation policies, they may still surprise some users.
@@ -1218,6 +1238,24 @@ For each of them, fill in the following information by copying the below templat
     - Testing: Are there any tests for failure mode? If not, describe why.
 -->
 
+- [kube-scheduler panics when a `CSIStorageCapacity` object has
+  `maximumVolumeSize` but no `capacity`]
+  - Detection: kube-scheduler crashes in the `Score` of the
+    `VolumeBinding` plugin. Reported in
+    [kubernetes/kubernetes#143948](https://github.com/kubernetes/kubernetes/issues/143948).
+    `external-provisioner` always sets `capacity`, so this happens only
+    with a hand-written `CSIStorageCapacity` object or another capacity
+    controller.
+  - Mitigations: Set `capacity` in the `CSIStorageCapacity` objects, or
+    disable the `StorageCapacityScoring` feature gate on versions where
+    it is not locked. A fix is proposed in
+    [kubernetes/kubernetes#143949](https://github.com/kubernetes/kubernetes/pull/143949),
+    which skips such objects in scoring.
+  - Diagnostics: A nil pointer dereference in
+    `(*VolumeBinding).Score` in the kube-scheduler logs.
+  - Testing: A unit test case is added in
+    [kubernetes/kubernetes#143949](https://github.com/kubernetes/kubernetes/pull/143949).
+
 ###### What steps should be taken if SLOs are not being met to determine the problem?
 
 Check the kube-scheduler logs.
@@ -1226,6 +1264,7 @@ Check the kube-scheduler logs.
 
 - v1.33: Alpha release
 - v1.37: Beta release
+- v1.39: GA release
 
 <!--
 Major milestones in the lifecycle of a KEP should be tracked in this section.
