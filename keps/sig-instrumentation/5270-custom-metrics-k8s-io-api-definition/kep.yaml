@@ -1,0 +1,43 @@
+title: custom.metrics.k8s.io API definition
+kep-number: 5270
+authors:
+  - "@Easonliuuuuu"
+  - "@tico88612"
+owning-sig: sig-instrumentation
+participating-sigs:
+  - sig-autoscaling
+status: provisional
+creation-date: "2026-12-07"
+reviewers:
+  - "@rexagod"
+  - "@dgrisonnet"
+approvers:
+  - "@rexagod"
+  - "@dgrisonnet"
+
+see-also:
+  - "/keps/sig-instrumentation/5207-metrics-k8s-io-api-definition"
+replaces: []
+
+# The target maturity stage in the current dev cycle for this KEP.
+stage: stable
+
+# The most recent milestone for which work toward delivery of this KEP has been
+# done. This can be the current (upcoming) milestone, if it is being actively
+# worked on.
+latest-milestone: "v1.39"
+
+# The milestone at which this feature was, or is targeted to be, at each stage.
+milestone:
+  alpha: "v1.7" # PR 45180, as custom-metrics.metrics.k8s.io/v1alpha1
+  beta: "v1.8" # PR 50920
+  stable: "v1.39"
+
+# The API is served through the aggregation layer and has never been gated.
+feature-gates: []
+disable-supported: true
+
+# The following PRR answers are required at beta release
+metrics:
+  - aggregator_unavailable_apiservice
+  - horizontal_pod_autoscaler_controller_metric_computation_total
