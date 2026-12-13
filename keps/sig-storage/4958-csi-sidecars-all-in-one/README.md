@@ -528,52 +528,39 @@ Ownership: The original developers will retain full ownership and control of the
 
 ##### Lease migration strategy
 
-The AIO sidecar replaces the individual controller leader-election Leases with a
-single consolidated Lease. For Alpha, switching between legacy sidecars and AIO
-requires a stop-before-start procedure: all legacy controller replicas for the
-driver must terminate before AIO controllers start, and vice versa on rollback.
-Overlapping rolling updates between these deployment modes are not supported.
-Operators must also update or suspend any operator, GitOps configuration, or
-autoscaler that could recreate the old deployment.
+With leader election enabled, one consolidated Lease (`csi-sidecars-<driver>`)
+selects the AIO replica that runs all enabled controllers. Individual sidecars
+elect leaders independently and only observe their own Leases. To coordinate
+with them during a rolling update, the AIO leader also holds the Lease for
+each enabled controller.
 
-The AIO replica that holds the consolidated Lease (the AIO leader) performs the
-startup migration check using csi-lib-utils. This check automates startup
-validation only; it does not stop legacy deployments or perform the deployment
-cutover. The check works as follows:
+1. Each AIO replica initializes its controllers up to the point where the
+   individual sidecars would enter leader election. Once all selected controllers
+   reach that point, AIO serves `/healthz/leader-election` on the configured
+   `--http-endpoint`. A healthy standby can pass the probe while the old Pods
+   still hold their Leases. Otherwise, a Deployment with `maxUnavailable: 0`
+   could wait for a replacement to become available while AIO waits for the
+   old Pods to release their Leases.
+2. All AIO replicas compete for the consolidated Lease. Only the winner then
+   acquires the individual Leases in a fixed order, renewing each acquired
+   Lease while waiting for the next. AIO waits for each active holder to
+   release its Lease or for the Lease to expire.
+3. The AIO leader starts workers only after it holds every required Lease.
+   It renews all of them while the workers run. Releasing the individual
+   Leases at startup would let a surviving individual sidecar take back work
+   from AIO. Every new AIO leader repeats the acquisition. It ignores any
+   `aio.csi.k8s.io/migration-status: completed` annotation left on the
+   consolidated Lease by an earlier version.
+4. Losing any required Lease stops the controller group. If the API server
+   rejects a Lease operation as unauthorized or forbidden, AIO reports the
+   operation and Lease and exits. On graceful shutdown with
+   `ReleaseLeaderElectionOnExit` enabled, AIO drains workers before releasing
+   the individual Leases and releases the consolidated Lease last.
 
-1. Acquire and renew the consolidated Lease before starting any controllers.
-2. Inspect the `aio.csi.k8s.io/migration-status: completed` annotation on that
-   Lease. This annotation is the completion marker used below. The AIO leader
-   writes it after the check in step 3 succeeds. If present, skip the initial
-   legacy Lease check. This is only a
-   record of a previous migration, not proof that legacy sidecars cannot be
-   running.
-3. If the annotation is absent, acquire and temporarily renew all legacy Leases
-   for the controllers being replaced. The migration instructions must identify
-   their actual names and namespaces, including any driver-specific overrides.
-   Acquire them through normal leader election; do not overwrite an active holder.
-4. Only after all required Leases are held, write the completion marker by setting
-   the `aio.csi.k8s.io/migration-status: completed` annotation, release the legacy
-   Leases, and start the controllers while retaining the consolidated Lease. No
-   controller may start after only a partial acquisition.
-5. If Lease acquisition or writing the annotation fails, or the consolidated
-   Lease is lost, do not start controllers, or stop them if already running.
-   Release any temporarily acquired legacy Leases and exit with a non-zero status.
-   The kubelet then restarts the AIO container and the migration check retries
-   from step 1. An active legacy holder or persistent API or RBAC error requires
-   the operator to stop the remaining legacy replica or correct the configuration;
-   the next container restart retries automatically. Do not delete an active Lease
-   to force a retry.
-
-Acquiring the old Leases is a startup guard, not fencing: once they are released,
-a legacy sidecar could acquire them again. The stop-before-start deployment
-procedure is therefore required even when the completion marker exists, and also
-for legacy sidecars with leader election disabled. Node-local sidecars such as
-node-driver-registrar do not use this Lease migration; their replacement must
-avoid overlapping old and new instances for the same driver on each node.
-See [Upgrade / Downgrade Strategy](#upgrade--downgrade-strategy) for rollback and
-marker cleanup.
-
+A Ready Pod can still be waiting for leadership or for individual Leases.
+Storage reconciliation can pause while the leader waits for the last Lease
+and synchronizes its caches. See [Upgrade / Downgrade Strategy](#upgrade--downgrade-strategy)
+for the conditions under which Pods can overlap.
 
 #### Risks And Mitigations
 
@@ -808,9 +795,9 @@ Unit tests are inherited from each individual sidecar repository. Since the entr
 - Validate the new AIO command-line flag parsing (global flags and per-controller prefixed flags).
 - Test the controller selection logic (`--controllers=attacher,provisioner,...`).
 - Ensure each controller can be initialized and run independently within the unified binary.
-- Verify the leader election integration works correctly for the consolidated process.
-- Test Lease migration with and without the completion marker, partial acquisition, active legacy holders, API/RBAC errors, and marker write failures. Verify that no controllers start on failure and acquired migration Leases are released.
-- Verify that losing the consolidated Lease prevents startup or stops active controllers, and that clearing the marker on rollback causes the next migration to repeat the legacy Lease check.
+- Verify that the election health probe succeeds on a standby only after all selected controllers complete pre-election initialization.
+- Verify that an active individual holder delays worker startup, even with a completion marker from an earlier version. Check that the AIO leader renews acquired Leases while waiting and starts workers only after acquiring the full set.
+- Test loss of the consolidated Lease and of an individual Lease, denied Lease operations, and voluntary release after workers stop.
 
 All existing unit tests from individual repositories will continue to run against their respective MonoRepo components to ensure no regressions are introduced during code synchronization.
 
@@ -849,9 +836,9 @@ For Alpha, the following e2e tests will be validated:
 - Node driver registration works correctly when the AIO sidecar is configured with `--controllers=node-driver-registrar`.
 - Liveness probe health checks function correctly for the consolidated binary.
 - Leader election and failover behavior is validated in a multi-replica deployment.
-- Exercise legacy -> AIO -> legacy -> AIO using the documented stop-before-start procedure, including marker cleanup on rollback. Verify storage operations recover after each switch, existing mounted volumes remain usable, and old and new controller processes do not overlap.
-- With no completion marker, keep a legacy Lease actively held and verify AIO does not start controllers. After stopping all legacy replicas, verify migration succeeds through normal Lease acquisition.
-- Verify that deployment automation leaves legacy replicas stopped while AIO is running, including after an AIO restart with an existing completion marker.
+- Roll a two-replica Deployment from individual sidecars to AIO with `maxUnavailable: 0`, `maxSurge: 1`, and election probes enabled. Verify that a new Pod becomes Ready while the old Pods still hold their Leases and that the rollout completes without dropping below two available replicas.
+- Verify that the original Lease UIDs persist and one AIO identity renews all required Leases for longer than a lease duration while individual standbys contend. Check that provisioning succeeds after the handoff.
+- Roll back to individual sidecars and repeat the upgrade. Verify that each controller resumes work under its own Lease on rollback, storage operations recover after each switch, and existing mounted volumes remain usable.
 
 The e2e test infrastructure will be set up using prow jobs and GitHub Actions to run the full hostpath driver e2e suite against the AIO sidecar on every PR.
 
@@ -906,37 +893,41 @@ The migration follows a phased approach:
 ### Upgrade / Downgrade Strategy
 
 
-Alpha targets Kubernetes v1.38 and is opt-in through CSI deployment manifests,
+Alpha targets Kubernetes v1.39 and is opt-in through CSI deployment manifests,
 not a Kubernetes feature gate. Keep the CSI driver version unchanged when testing
 the sidecar migration, and retain the previous images, arguments, and RBAC for
 rollback. No PV, PVC, VolumeAttachment, or snapshot objects need to be deleted.
 
-To migrate controller sidecars to AIO:
+For a rolling update of controller sidecars, both modes must use leader
+election and agree on the name and namespace of each individual Lease.
+AIO derives the default names from the driver name and uses its leader
+election namespace. Verify these against the running deployment. Use the
+existing `--legacy-lease-overrides` only where the individual Leases differ.
+A mismatch can allow both modes to run the same controller concurrently.
 
-1. Update or suspend deployment automation so it cannot restore legacy replicas.
-   Stop all legacy controller replicas for the driver and wait for their processes
-   to terminate. A force-deleted Pod on an unreachable node is not proof that its
-   processes have stopped; resolve or fence that node before proceeding.
-2. Deploy AIO with the equivalent controller selection, configuration, and RBAC,
-   including access to the consolidated and legacy Leases. Allow existing Leases
-   to expire and be acquired normally rather than deleting active locks.
-3. Verify the AIO leader is running and provisioning, attaching, resizing, and
-   snapshotting work for the enabled controllers. Keep legacy replicas stopped.
+1. Replace the individual sidecars in the Deployment's Pod template with AIO.
+   Use the same controller set on every AIO replica and grant the service
+   account access to the consolidated and individual Leases in their respective
+   namespaces. Configure the readiness probe to use `/healthz/leader-election`
+   on `--http-endpoint`.
+2. With `maxUnavailable: 0`, allow at least one surge Pod. As initialized AIO
+   Pods become available, the Deployment retires the old Pods. Ensure any
+   separately managed individual replicas also retire so they stop renewing
+   their Leases.
+3. Confirm that one AIO identity holds and renews the consolidated Lease and
+   every selected individual Lease. Verify storage operations for the enabled
+   controllers, such as provisioning a new volume.
 
-To roll back:
+To roll back, restore the saved individual sidecar configuration with the same
+Lease names and namespaces. As the AIO leader stops renewing, individual
+sidecars can acquire their respective Leases. Verify that they resume work.
+A subsequent upgrade repeats the same handoff without annotation cleanup.
 
-1. Prevent deployment automation from recreating AIO, stop all AIO replicas, and
-   confirm their processes have terminated before starting legacy controllers.
-2. Remove the `aio.csi.k8s.io/migration-status` annotation from the consolidated
-   Lease while AIO is stopped. Do not delete an active Lease or storage API objects.
-3. Restore the saved legacy manifests and replicas, allowing them to acquire
-   their original Leases normally, and verify storage operations recover.
-
-Reenabling AIO follows the initial migration procedure, including the legacy
-Lease check because rollback cleared the marker. Changing the set of controllers
-being migrated also requires stopping AIO and clearing the marker before a new
-migration. A plain `kubectl rollout undo` with overlapping replicas is not a safe
-substitute for these steps.
+If either mode has leader election disabled or the Lease names and namespaces
+cannot be matched, stop the old replicas before starting replacements. Prevent
+automation from recreating them and confirm their processes have terminated.
+Leader election does not fence an unreachable node. Resolve or fence that node
+before proceeding. Never delete an active Lease to force a handoff.
 
 For node-local sidecars, replace the old instance before starting its AIO
 replacement on each node, retaining the driver's socket and registration paths.
@@ -947,7 +938,11 @@ need new volumes, attachments, or node-side setup can be delayed during migratio
 
 ### Version Skew Strategy
 
-Nothing in particular.
+Individual sidecars can use their existing leader election protocol. Overlap
+with individual sidecars requires an AIO version that holds their Leases while
+running workers. When switching between individual sidecars and an older AIO
+version that releases those Leases at startup, stop all replicas of the old
+deployment before starting the new one.
 
 
 ## Production Readiness Review Questionnaire
@@ -993,7 +988,9 @@ well as the [existing list] of feature gates.
 -->
 
 
-It's actually not a feature, but we can enable it by deploy new version of csidriver and disable it by delete the new version and redeploy the old version
+Select the AIO or individual sidecar containers in the CSI deployment
+manifests. Follow the [upgrade and rollback steps](#upgrade--downgrade-strategy)
+when changing modes.
 
 ###### Does enabling the feature change any default behavior?
 
@@ -1002,16 +999,16 @@ This won't make any changes to the default behavior of Kubernetes.
 
 ###### Can the feature be disabled once it has been enabled (i.e. can we roll back the enablement)?
 
-It's actually not a feature, it's kind of architectural change. so user can deploy old version csi driver to disable it.
+Yes. Restore the individual sidecar manifests with their original Lease names and namespaces.
 
 
 ###### What happens if we reenable the feature if it was previously rolled back?
 
-Nothing happened, it will act as usually
+The newly elected AIO leader must acquire the individual Leases again before starting workers.
 
 ###### Are there any tests for feature enablement/disablement?
 
-Yes. We will add unit tests with and without the feature gate enabled.
+The [test plan](#test-plan) covers migration in both directions and re-enabling AIO.
 
 
 ### Rollout, Upgrade and Rollback Planning
@@ -1022,15 +1019,26 @@ This section must be completed when targeting beta to a release.
 
 ###### How can a rollout or rollback fail? Can it impact already running workloads?
 
-No, it will not impact already running workloads.
+An individual replica that keeps renewing its Lease can delay all AIO
+workers even after the Deployment reports success. Missing Lease permissions
+can cause container restarts. Workloads waiting for volume operations can
+be delayed while existing mounts continue to serve I/O.
 
 
 ###### What specific metrics should inform a rollback?
 
-Should be aware of pvc/pv and pod related persistent external storage failures event
+Watch for sustained increases in CSI operation latency or errors, PVCs that
+remain Pending, and repeated provisioning or attachment failures. Check Lease
+holders and renewal times if Pods are Ready but work has stalled.
 
 
 ###### Were upgrade and rollback tested? Was the upgrade->downgrade->upgrade path tested?
+
+A [kind test with the hostpath CSI driver](https://github.com/kubernetes-csi/kubernetes-csi/pull/11)
+verified the rolling upgrade with two replicas and `maxUnavailable: 0`. The
+AIO leader retained all five Leases when individual sidecars competed again,
+and a new PVC bound successfully. The full upgrade, rollback, and re-upgrade
+sequence still needs validation.
 
 
 <!--
@@ -1154,7 +1162,9 @@ previous answers based on experience in the field.
 
 ###### Will enabling / using this feature result in any new API calls?
 
-No, It doesn't increase the number of API calls. In fact, it will decreasing it
+Each AIO replica reads the selected individual Leases at startup and competes
+for the consolidated Lease. The leader renews the consolidated Lease in
+addition to the individual Leases.
 
 
 ###### Will enabling / using this feature result in introducing new API types?
@@ -1168,11 +1178,13 @@ Nope
 
 ###### Will enabling / using this feature result in increasing size or count of the existing API objects?
 
-Nope
+Leader election adds one consolidated Lease per AIO controller group. With
+four controllers enabled, the leader holds five Leases in total.
 
 ###### Will enabling / using this feature result in increasing time taken by any operations covered by existing SLIs/SLOs?
 
-Nope
+During handoff, waiting for multiple Leases to expire in sequence can delay
+provisioning, attachment, expansion, and snapshot requests.
 
 ###### Will enabling / using this feature result in non-negligible increase of resource usage (CPU, RAM, disk, IO, ...) in any components?
 
@@ -1220,7 +1232,7 @@ For each of them, fill in the following information by copying the below templat
 ## Implementation History
 
 - 2024-11-10: KEP created
-- Kubernetes v1.38: Targeted for Alpha
+- Kubernetes v1.39: Targeted for Alpha
 
 <!--
 Major milestones in the lifecycle of a KEP should be tracked in this section.
