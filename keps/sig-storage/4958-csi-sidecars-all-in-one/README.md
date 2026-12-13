@@ -559,8 +559,14 @@ each enabled controller.
 
 A Ready Pod can still be waiting for leadership or for individual Leases.
 Storage reconciliation can pause while the leader waits for the last Lease
-and synchronizes its caches. See [Upgrade / Downgrade Strategy](#upgrade--downgrade-strategy)
-for the conditions under which Pods can overlap.
+and synchronizes its caches.
+
+Node-local sidecars such as
+node-driver-registrar do not use this Lease migration; their replacement must
+avoid overlapping old and new instances for the same driver on each node.
+See [Upgrade / Downgrade Strategy](#upgrade--downgrade-strategy) for rollout
+and rollback procedures.
+
 
 #### Risks And Mitigations
 
@@ -795,6 +801,7 @@ Unit tests are inherited from each individual sidecar repository. Since the entr
 - Validate the new AIO command-line flag parsing (global flags and per-controller prefixed flags).
 - Test the controller selection logic (`--controllers=attacher,provisioner,...`).
 - Ensure each controller can be initialized and run independently within the unified binary.
+- Verify the leader election integration works correctly for the consolidated process.
 - Verify that the election health probe succeeds on a standby only after all selected controllers complete pre-election initialization.
 - Verify that an active individual holder delays worker startup, even with a completion marker from an earlier version. Check that the AIO leader renews acquired Leases while waiting and starts workers only after acquiring the full set.
 - Test loss of the consolidated Lease and of an individual Lease, denied Lease operations, and voluntary release after workers stop.
@@ -923,11 +930,13 @@ Lease names and namespaces. As the AIO leader stops renewing, individual
 sidecars can acquire their respective Leases. Verify that they resume work.
 A subsequent upgrade repeats the same handoff without annotation cleanup.
 
-If either mode has leader election disabled or the Lease names and namespaces
-cannot be matched, stop the old replicas before starting replacements. Prevent
-automation from recreating them and confirm their processes have terminated.
-Leader election does not fence an unreachable node. Resolve or fence that node
-before proceeding. Never delete an active Lease to force a handoff.
+Stop the old replicas before starting replacements if either mode has leader
+election disabled, if the Lease names or namespaces cannot be matched, or if
+the AIO version releases individual Leases before starting workers. Prevent
+automation from recreating the old replicas and wait for their processes
+to terminate. A force-deleted Pod on an unreachable node is not proof that its
+processes have stopped; resolve or fence that node before proceeding.
+Never delete an active Lease to force a handoff.
 
 For node-local sidecars, replace the old instance before starting its AIO
 replacement on each node, retaining the driver's socket and registration paths.
@@ -938,11 +947,7 @@ need new volumes, attachments, or node-side setup can be delayed during migratio
 
 ### Version Skew Strategy
 
-Individual sidecars can use their existing leader election protocol. Overlap
-with individual sidecars requires an AIO version that holds their Leases while
-running workers. When switching between individual sidecars and an older AIO
-version that releases those Leases at startup, stop all replicas of the old
-deployment before starting the new one.
+Nothing in particular.
 
 
 ## Production Readiness Review Questionnaire
@@ -988,9 +993,7 @@ well as the [existing list] of feature gates.
 -->
 
 
-Select the AIO or individual sidecar containers in the CSI deployment
-manifests. Follow the [upgrade and rollback steps](#upgrade--downgrade-strategy)
-when changing modes.
+It's actually not a feature, but we can enable it by deploy new version of csidriver and disable it by delete the new version and redeploy the old version
 
 ###### Does enabling the feature change any default behavior?
 
@@ -999,16 +1002,16 @@ This won't make any changes to the default behavior of Kubernetes.
 
 ###### Can the feature be disabled once it has been enabled (i.e. can we roll back the enablement)?
 
-Yes. Restore the individual sidecar manifests with their original Lease names and namespaces.
+It's actually not a feature, it's kind of architectural change. so user can deploy old version csi driver to disable it.
 
 
 ###### What happens if we reenable the feature if it was previously rolled back?
 
-The newly elected AIO leader must acquire the individual Leases again before starting workers.
+Nothing happened, it will act as usually
 
 ###### Are there any tests for feature enablement/disablement?
 
-The [test plan](#test-plan) covers migration in both directions and re-enabling AIO.
+Yes. We will add unit tests with and without the feature gate enabled.
 
 
 ### Rollout, Upgrade and Rollback Planning
@@ -1019,26 +1022,15 @@ This section must be completed when targeting beta to a release.
 
 ###### How can a rollout or rollback fail? Can it impact already running workloads?
 
-An individual replica that keeps renewing its Lease can delay all AIO
-workers even after the Deployment reports success. Missing Lease permissions
-can cause container restarts. Workloads waiting for volume operations can
-be delayed while existing mounts continue to serve I/O.
+No, it will not impact already running workloads.
 
 
 ###### What specific metrics should inform a rollback?
 
-Watch for sustained increases in CSI operation latency or errors, PVCs that
-remain Pending, and repeated provisioning or attachment failures. Check Lease
-holders and renewal times if Pods are Ready but work has stalled.
+Should be aware of pvc/pv and pod related persistent external storage failures event
 
 
 ###### Were upgrade and rollback tested? Was the upgrade->downgrade->upgrade path tested?
-
-A [kind test with the hostpath CSI driver](https://github.com/kubernetes-csi/kubernetes-csi/pull/11)
-verified the rolling upgrade with two replicas and `maxUnavailable: 0`. The
-AIO leader retained all five Leases when individual sidecars competed again,
-and a new PVC bound successfully. The full upgrade, rollback, and re-upgrade
-sequence still needs validation.
 
 
 <!--
@@ -1162,9 +1154,7 @@ previous answers based on experience in the field.
 
 ###### Will enabling / using this feature result in any new API calls?
 
-Each AIO replica reads the selected individual Leases at startup and competes
-for the consolidated Lease. The leader renews the consolidated Lease in
-addition to the individual Leases.
+No, It doesn't increase the number of API calls. In fact, it will decreasing it
 
 
 ###### Will enabling / using this feature result in introducing new API types?
@@ -1178,13 +1168,11 @@ Nope
 
 ###### Will enabling / using this feature result in increasing size or count of the existing API objects?
 
-Leader election adds one consolidated Lease per AIO controller group. With
-four controllers enabled, the leader holds five Leases in total.
+Nope
 
 ###### Will enabling / using this feature result in increasing time taken by any operations covered by existing SLIs/SLOs?
 
-During handoff, waiting for multiple Leases to expire in sequence can delay
-provisioning, attachment, expansion, and snapshot requests.
+Nope
 
 ###### Will enabling / using this feature result in non-negligible increase of resource usage (CPU, RAM, disk, IO, ...) in any components?
 
