@@ -570,9 +570,17 @@ Current unit test coverage of touched packages:
 
 ##### e2e tests
 
-- E2E test under `test/e2e/instrumentation` verifying `kube-controller-manager`
-  health and `Deployment` -> `ReplicaSet` -> `Pod` rollout with
-  `ControllerManagerTracing` enabled.
+- `test/e2e/instrumentation`:
+  - E2E test with no dependency on the out-of-tree webhook repository, verifying
+    `kube-controller-manager` health and `Deployment` -> `ReplicaSet` -> `Pod`
+    rollout with `ControllerManagerTracing` enabled (mirroring [KEP-2831], and
+    optionally setting `tracing.k8s.io/traceparent` directly on the test
+    `Deployment` to exercise annotation handling without an external webhook
+    image).
+- Out-of-tree webhook repository (`kubernetes-sigs` sub-project):
+  - Runs its own end-to-end tests deploying the production webhook image against
+    a cluster with `kube-apiserver` tracing (`--tracing-config-file`) and
+    `ControllerManagerTracing` enabled.
 
 ### Graduation Criteria
 
