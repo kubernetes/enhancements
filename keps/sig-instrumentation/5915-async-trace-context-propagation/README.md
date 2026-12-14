@@ -136,8 +136,6 @@ write request:
 
 ### Non-Goals
 
-- Instrumenting every controller in `kube-controller-manager` in Alpha
-  (additional controllers will be instrumented incrementally in Beta and GA).
 - Defining internal span hierarchies for `kube-scheduler` or `kubelet` in this
   KEP (though both can consume the shared propagation libraries).
 - Automatically instrumenting third-party or `controller-runtime` controllers
@@ -583,8 +581,11 @@ Current unit test coverage of touched packages:
 
 - Feedback from production users collected and addressed across at least two
   releases after Beta.
-- Align controller span attributes with OpenTelemetry `k8s.controller.*`
-  semantic conventions.
+- Core workload controllers (`Deployment`, `ReplicaSet`, `StatefulSet`,
+  `DaemonSet`, `Job`) aligned with OpenTelemetry `k8s.controller.*` semantic
+  conventions. Instrumenting every remaining controller in
+  `kube-controller-manager` is not required for GA; other controllers can adopt
+  `k8s.io/component-base/tracing` incrementally.
 - Graduate `ControllerManagerTracing` feature gate to GA and lock it to
   default-enabled (with span export remaining opt-in via
   `--tracing-config-file`).
