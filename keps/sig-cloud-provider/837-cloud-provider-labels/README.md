@@ -10,12 +10,54 @@
   - [Non-Goals](#non-goals)
 - [Proposal](#proposal)
   - [Implementation Details/Notes/Constraints [optional]](#implementation-detailsnotesconstraints-optional)
+  - [Removal plan](#removal-plan)
+    - [v1.39: warn and measure](#v139-warn-and-measure)
+    - [v1.40: both gates available, off by default](#v140-both-gates-available-off-by-default)
+    - [v1.41: rejection on by default](#v141-rejection-on-by-default)
+    - [v1.42: burn down](#v142-burn-down)
+    - [v1.43: new nodes stop getting the beta labels](#v143-new-nodes-stop-getting-the-beta-labels)
+    - [v1.44 or later: rejection locks on](#v144-or-later-rejection-locks-on)
+    - [v1.45 or later: omission locks on](#v145-or-later-omission-locks-on)
+    - [Changes outside kubernetes/kubernetes](#changes-outside-kuberneteskubernetes)
+  - [User Stories](#user-stories)
+    - [Story 1: a cluster admin finds use before anything is rejected](#story-1-a-cluster-admin-finds-use-before-anything-is-rejected)
+    - [Story 2: a team depends on a chart it cannot change yet](#story-2-a-team-depends-on-a-chart-it-cannot-change-yet)
   - [Risks and Mitigations](#risks-and-mitigations)
 - [Design Details](#design-details)
+  - [Usage metric](#usage-metric)
+  - [Correction metric](#correction-metric)
+  - [GA labels as the source of truth](#ga-labels-as-the-source-of-truth)
+  - [<code>RejectDeprecatedTopologyLabels</code>: the admission plugin](#rejectdeprecatedtopologylabels-the-admission-plugin)
+  - [<code>OmitDeprecatedTopologyLabels</code>: the cloud node controller](#omitdeprecatedtopologylabels-the-cloud-node-controller)
+  - [Kubelet](#kubelet)
+  - [Readers of the beta labels](#readers-of-the-beta-labels)
   - [Test Plan](#test-plan)
+      - [Prerequisite testing updates](#prerequisite-testing-updates)
+      - [Unit tests](#unit-tests)
+      - [Integration tests](#integration-tests)
+      - [e2e tests](#e2e-tests)
   - [Graduation Criteria](#graduation-criteria)
+    - [Promotion to GA (v1.17)](#promotion-to-ga-v117)
+    - [Removal plan: v1.39, no gate](#removal-plan-v139-no-gate)
+    - [Alpha (v1.40, both gates)](#alpha-v140-both-gates)
+    - [Beta, <code>RejectDeprecatedTopologyLabels</code> (v1.41)](#beta-rejectdeprecatedtopologylabels-v141)
+    - [Beta, <code>OmitDeprecatedTopologyLabels</code> (v1.43)](#beta-omitdeprecatedtopologylabels-v143)
+    - [GA, <code>RejectDeprecatedTopologyLabels</code> (v1.44 or later)](#ga-rejectdeprecatedtopologylabels-v144-or-later)
+    - [GA, <code>OmitDeprecatedTopologyLabels</code> (v1.45 or later)](#ga-omitdeprecatedtopologylabels-v145-or-later)
+    - [Deprecation](#deprecation)
   - [Upgrade / Downgrade Strategy](#upgrade--downgrade-strategy)
+    - [Promotion to GA (v1.17)](#promotion-to-ga-v117-1)
+    - [Removal plan (v1.39 onward)](#removal-plan-v139-onward)
   - [Version Skew Strategy](#version-skew-strategy)
+    - [Promotion to GA (v1.17)](#promotion-to-ga-v117-2)
+    - [Removal plan (v1.39 onward)](#removal-plan-v139-onward-1)
+- [Production Readiness Review Questionnaire](#production-readiness-review-questionnaire)
+  - [Feature Enablement and Rollback](#feature-enablement-and-rollback)
+  - [Rollout, Upgrade and Rollback Planning](#rollout-upgrade-and-rollback-planning)
+  - [Monitoring Requirements](#monitoring-requirements)
+  - [Dependencies](#dependencies)
+  - [Scalability](#scalability)
+  - [Troubleshooting](#troubleshooting)
 - [Implementation History](#implementation-history)
 - [Drawbacks [optional]](#drawbacks-optional)
 - [Alternatives [optional]](#alternatives-optional)
@@ -425,10 +467,178 @@ expected once the upgrade is complete.
 * **Older scheduler or controllers with a newer cloud controller manager.** A node registered with `OmitDeprecatedTopologyLabels` on has only GA labels. The `GetZoneKey` shipped before v1.39 reads the beta key first and falls back to the GA key, so it returns the same result.
 * **Kubelet.** The kubelet and the `NodeRestriction` allow-list do not change, so a kubelet of any supported version that sets a beta label through `--node-labels` keeps working.
 
+## Production Readiness Review Questionnaire
+
+The answers below cover the removal plan. The promotion to GA in v1.17 predates this questionnaire.
+
+### Feature Enablement and Rollback
+
+###### How can this feature be enabled / disabled in a live cluster?
+
+- [x] Feature gate (also fill in values in `kep.yaml`)
+  - Feature gate name: `RejectDeprecatedTopologyLabels`
+  - Components depending on the feature gate: `kube-apiserver`
+  - Feature gate name: `OmitDeprecatedTopologyLabels`
+  - Components depending on the feature gate: cloud controller manager (the `k8s.io/cloud-provider` node controller and the cloud-provider-azure `nodemanager`)
+- [x] Other
+  - Describe the mechanism: a cluster admin can turn off the `DeprecatedTopologyLabels` admission plugin with `--disable-admission-plugins`, and can exempt one namespace with the label `node.kubernetes.io/allow-deprecated-topology-labels: "true"`.
+  - Will enabling / disabling the feature require downtime of the control
+    plane? No. Setting a gate needs a restart of that component, as for any flag. The namespace label needs no restart.
+  - Will enabling / disabling the feature require downtime or reprovisioning
+    of a node? No.
+
+The two metrics and the change of source of truth in v1.39 have no feature gate.
+
+###### Does enabling the feature change any default behavior?
+
+Yes.
+
+* With `RejectDeprecatedTopologyLabels` on, `kube-apiserver` rejects requests that add new use of a beta label in the objects listed in [Design Details](#design-details). Today it admits them with a warning.
+* With `OmitDeprecatedTopologyLabels` on, a newly registered node carries only the GA labels. Today it carries both sets.
+* With no gate, from v1.39 the cloud node controller resolves a disagreement between the two labels in favor of the GA label, and `GetZoneKey` reads the GA keys first.
+
+###### Can the feature be disabled once it has been enabled (i.e. can we roll back the enablement)?
+
+Yes, until each gate locks on.
+
+* `RejectDeprecatedTopologyLabels` stores nothing. With the gate off, the same requests are admitted with a warning.
+* `OmitDeprecatedTopologyLabels` leaves nodes without beta labels. With the gate off, the cloud node controller adds them back the next time it reconciles each node.
+
+###### What happens if we reenable the feature if it was previously rolled back?
+
+* `RejectDeprecatedTopologyLabels`: rejection resumes. Objects created while the gate was off count as existing use, so updates that keep the same beta keys are admitted.
+* `OmitDeprecatedTopologyLabels`: nodes registered from then on get only the GA labels. Nodes that already carry beta labels keep them.
+
+###### Are there any tests for feature enablement/disablement?
+
+Not yet. The unit tests in the [Test Plan](#test-plan) run every case in both gate states, and the integration test for `OmitDeprecatedTopologyLabels` turns the gate on, off and on again against the same node. Both are added with the alpha implementation.
+
+### Rollout, Upgrade and Rollback Planning
+
+###### How can a rollout or rollback fail? Can it impact already running workloads?
+
+Neither gate evicts a Pod or edits a stored object, so running Pods are not affected.
+
+* `RejectDeprecatedTopologyLabels` can fail a deploy pipeline that creates objects with beta keys, for example a fresh `helm install`.
+* `OmitDeprecatedTopologyLabels` can leave new Pods `Pending`. A Pod that selects on a beta label does not schedule onto a node registered after the gate is on. As nodes are replaced, the capacity available to that workload shrinks.
+* A rollback of `OmitDeprecatedTopologyLabels` depends on the cloud node controller reconciling every node. Until it does, some nodes still lack the beta labels.
+
+###### What specific metrics should inform a rollback?
+
+* `apiserver_admission_controller_admission_duration_seconds_count{name="DeprecatedTopologyLabels",rejected="true"}` rising after an upgrade.
+* `scheduler_pending_pods` rising after a cloud controller manager upgrade while `apiserver_deprecated_node_label_usage_total` is still increasing.
+
+###### Were upgrade and rollback tested? Was the upgrade->downgrade->upgrade path tested?
+
+Not yet. Each gate is tested through upgrade, downgrade and upgrade before it moves to beta, and the result is recorded here.
+
+###### Is the rollout accompanied by any deprecations and/or removals of features, APIs, fields of API types, flags, etc.?
+
+Yes. This is the removal plan for three node labels that have been deprecated since v1.17. No API type, field or flag is removed.
+
+### Monitoring Requirements
+
+###### How can an operator determine if the feature is in use by workloads?
+
+* `apiserver_deprecated_node_label_usage_total` above zero shows that workloads still use the beta labels. Its `resource`, `field` and `verb` labels show where.
+* `kubectl get namespaces -l node.kubernetes.io/allow-deprecated-topology-labels=true` lists the namespaces that opted out.
+* `kubectl get nodes -l '!failure-domain.beta.kubernetes.io/zone'` lists the nodes registered without beta labels.
+
+###### How can someone using this feature know that it is working for their instance?
+
+- [x] Other (treat as last resort)
+  - Details: with `RejectDeprecatedTopologyLabels` on, creating a `Deployment` with a beta `nodeSelector` returns an error from the `DeprecatedTopologyLabels` admission plugin. With `OmitDeprecatedTopologyLabels` on, `kubectl get node <name> --show-labels` on a new node shows the GA labels and no beta labels.
+
+###### What are the reasonable SLOs (Service Level Objectives) for the enhancement?
+
+No new SLO. The admission plugin runs inside the existing API request latency SLO.
+
+###### What are the SLIs (Service Level Indicators) an operator can use to determine the health of the service?
+
+- [x] Metrics
+  - Metric name: `apiserver_admission_controller_admission_duration_seconds` with `name="DeprecatedTopologyLabels"`
+  - Components exposing the metric: `kube-apiserver`
+  - Metric name: `apiserver_deprecated_node_label_usage_total`
+  - Components exposing the metric: `kube-apiserver`
+  - Metric name: `cloud_node_controller_topology_label_corrections_total`
+  - Components exposing the metric: cloud controller manager
+
+###### Are there any missing metrics that would be useful to have to improve observability of this feature?
+
+A gauge in `kube-controller-manager` of nodes whose beta and GA labels disagree would cover nodes that no cloud controller manager reconciles. It is left out for now because `kubectl get nodes` with a label selector answers the same question. SIG Cloud Provider can add it if the correction metric proves too narrow.
+
+### Dependencies
+
+###### Does this feature depend on any specific services running in the cluster?
+
+* `OmitDeprecatedTopologyLabels` takes effect only in a cloud controller manager built on a `k8s.io/cloud-provider` release that has the gate.
+* `RejectDeprecatedTopologyLabels` has no dependency.
+
+### Scalability
+
+###### Will enabling / using this feature result in any new API calls?
+
+No. The admission plugin reads namespaces from the shared informer that `kube-apiserver` already runs. With `OmitDeprecatedTopologyLabels` on, the cloud node controller writes fewer labels.
+
+###### Will enabling / using this feature result in introducing new API types?
+
+No.
+
+###### Will enabling / using this feature result in any new calls to the cloud provider?
+
+No.
+
+###### Will enabling / using this feature result in increasing size or count of the existing API objects?
+
+No. A namespace that opts out gains one label. A node registered with `OmitDeprecatedTopologyLabels` on is smaller by three labels.
+
+###### Will enabling / using this feature result in increasing time taken by any operations covered by existing SLIs/SLOs?
+
+Not measurably. The plugin walks the same selector fields that the warning code already walks on every create and update.
+
+###### Will enabling / using this feature result in non-negligible increase of resource usage (CPU, RAM, disk, IO, ...) in any components?
+
+No. The usage metric is bounded by five label keys, six fields, two verbs and the resources in the table in [Design Details](#design-details).
+
+###### Can enabling / using this feature result in resource exhaustion of some node resources (PIDs, sockets, inodes, etc.)?
+
+No.
+
+### Troubleshooting
+
+###### How does this feature react if the API server and/or etcd is unavailable?
+
+The admission plugin runs inside `kube-apiserver` and adds no call to etcd. The cloud node controller cannot register or reconcile nodes while the API server is unavailable, as today.
+
+###### What are other known failure modes?
+
+  - A deploy is rejected because a manifest uses a beta label.
+    - Detection: the API error names the `DeprecatedTopologyLabels` plugin and the field. The admission metric shows `rejected="true"`.
+    - Mitigations: change the manifest to the GA label, set the opt-out label on the namespace, or turn `RejectDeprecatedTopologyLabels` off.
+    - Diagnostics: the API error. The plugin does not log admitted requests.
+    - Testing: covered by the integration tests in the Test Plan.
+  - Pods stay `Pending` after nodes are replaced, because they select on a beta label that new nodes lack.
+    - Detection: `FailedScheduling` events that report a node selector or node affinity mismatch, with `apiserver_deprecated_node_label_usage_total` above zero.
+    - Mitigations: turn `OmitDeprecatedTopologyLabels` off. The cloud node controller adds the beta labels back on its next reconcile of each node.
+    - Diagnostics: `kubectl get node <name> --show-labels` shows whether the beta labels are back on a node.
+    - Testing: covered by the integration test that turns the gate on and off.
+  - The namespace informer has not synced when a request arrives.
+    - Detection: the request fails with an error from the plugin.
+    - Mitigations: none needed. The plugin waits for the informer, as other namespace-aware plugins do, and the client retries.
+    - Diagnostics: the API error.
+    - Testing: unit test.
+
+###### What steps should be taken if SLOs are not being met to determine the problem?
+
+Check `apiserver_admission_controller_admission_duration_seconds` for `name="DeprecatedTopologyLabels"`. If the plugin is the cause, turn it off with `--disable-admission-plugins=DeprecatedTopologyLabels` or turn the gate off.
+
 ## Implementation History
 
-- the `Summary` and `Motivation` sections being merged signaling SIG acceptance
-- the `Proposal` section being merged signaling agreement on a proposed design
+- 2019-02-15: KEP created.
+- v1.17: components apply the GA labels alongside the beta labels. The beta labels are deprecated.
+- v1.21: the planned removal steps do not happen.
+- 2026-09: inventory of remaining use of the beta labels, tracked in [kubernetes/kubernetes#142011](https://github.com/kubernetes/kubernetes/issues/142011).
+- 2026-12: KEP updated with the removal plan, targeting v1.39.
 
 ## Drawbacks [optional]
 
@@ -436,7 +646,25 @@ There are valid reasons why we should not move forward with this KEP. Replacing 
 and that no existing behavior has changed. There is also a chance that users may choose (for whatever reason) to never replace beta labels with GA labels until something in the
 Kubernetes cluster no longer works. This poses a risk to Kubernetes users that may indicate this effort is not worth the risk/time involved.
 
+Drawbacks of the removal plan:
+
+* It spans seven releases (v1.39 to v1.45) and adds two feature gates, an admission plugin and two metrics, for labels that already have working replacements. Writing both sets forever would cost less engineering.
+* The admission plugin stays in `kube-apiserver` after the gate locks on, for as long as the rejection exists.
+* The per-namespace opt-out is one more thing for a cluster admin to learn, and it stops working at lock-on.
+
 ## Alternatives [optional]
 
 * continue to use beta labels until a V2 of Nodes / PersistentVolumes is developed and breaking changes are acceptable.
 * continue to use existing beta labels forever
+
+Alternatives considered for the removal plan:
+
+* **One feature gate for both effects.** Simpler to announce. Each binary reads its own `--feature-gates` flag, so one name would not save an admin a step, and it would tie the node-side change to the same release as the rejection.
+* **Both gates on by default in v1.41.** This is the sequence SIG Cloud Provider first discussed. Stopping the writes can break existing workloads as nodes are replaced, and users of a managed control plane cannot turn a gate off. The plan turns only the rejection on in v1.41 and waits for two releases of usage data before the node-side change.
+* **Rejection in API validation.** Validation sits next to the existing warning and can compare against the old object. It cannot read a namespace, so the only opt-out would be the gate for the whole cluster.
+* **A namespace annotation for the opt-out.** A label can be selected on, so an admin can list the exempt namespaces. Pod Security Admission uses namespace labels the same way.
+* **No per-namespace opt-out.** One team that still depends on the beta labels would force the whole cluster to turn the gate off.
+* **A `ValidatingAdmissionPolicy` that each admin installs.** This moves the work from the project onto every cluster admin and gives no shared default.
+* **Reject every object that carries a beta key.** Rejecting Pod CREATE breaks scale-up of existing workloads, and rejecting `PersistentVolume` CREATE breaks provisioning with drivers that still default to the beta keys.
+* **Fold the usage count into `apiserver_requested_deprecated_apis`.** That metric tracks deprecated API versions, not field values.
+* **A fixed lock-on release.** The number of clusters that still use the beta labels is unknown until the v1.39 metric ships, so the plan states the earliest release and the exit criteria.
