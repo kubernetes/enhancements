@@ -33,7 +33,7 @@ latest-milestone: "v1.39"
 milestone:
   alpha: "v1.40"
   beta: "v1.41"
-  stable: "v1.44"
+  stable: "v1.45"
 
 feature-gates:
  - name: RejectDeprecatedTopologyLabels
