@@ -542,15 +542,31 @@ Current unit test coverage of touched packages:
 ##### Integration tests
 
 - `test/integration/controllermanager/tracing`:
-  - Integration test running `kube-apiserver` (`APIServerTracing=true`), the
-    mutating admission webhook handler, and `kube-controller-manager`
-    (`ControllerManagerTracing=true`) with an in-process OTLP test collector.
-  - Verifies that creating a `Deployment` with a sampled `traceparent` header
-    stamps `tracing.k8s.io/traceparent` on the `Deployment`, `ReplicaSet`, and
-    `Pod` objects, exports linked `reconcile Deployment` and `reconcile
-    ReplicaSet` traces (even when controllers authenticate with non-privileged
-    ServiceAccounts), and ignores `/status` updates without triggering extra
-    reconciliations.
+  - Integration test running `kube-apiserver` (configured with
+    `--tracing-config-file`, e.g., `samplingRatePerMillion: 0`), a minimal
+    in-process recording test webhook (`httptest.Server` defined directly in the
+    test package, with no dependency on the out-of-tree webhook repository), and
+    `kube-controller-manager` (`ControllerManagerTracing=true` with
+    `--tracing-config-file`) with an in-process OTLP test collector.
+  - Verifies the in-tree component contract without duplicating webhook mutation
+    logic:
+    - Creating objects pre-annotated with a sampled `tracing.k8s.io/traceparent`
+      causes the `Deployment` and `ReplicaSet` controllers to export linked
+      `reconcile Deployment` and `reconcile ReplicaSet` spans to the in-process
+      OTLP collector.
+    - Outbound API requests from those controllers (creating child `ReplicaSet`
+      and `Pod` objects under non-privileged ServiceAccounts) carry trace
+      context headers to `kube-apiserver`, and `kube-apiserver` propagates those
+      headers to the recording test webhook (which only records the received
+      headers rather than mutating annotations).
+  - Verifies feature enablement and disablement: no spans are exported when
+    `ControllerManagerTracing` is disabled or when `--tracing-config-file` is
+    omitted.
+- Out-of-tree webhook repository (`kubernetes-sigs` sub-project):
+  - Maintains its own unit and integration tests for annotation injection,
+    desired-state diffing, `/status` exclusion, clearing stale annotations, and
+    deployment manifests without introducing a cross-repo dependency into
+    `kubernetes/kubernetes`.
 
 ##### e2e tests
 
