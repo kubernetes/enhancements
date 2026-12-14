@@ -90,11 +90,11 @@ tags, and then generate with `hack/update-toc.sh`.
   - [Goals](#goals)
   - [Non-Goals](#non-goals)
 - [Proposal](#proposal)
-  - [User Stories (Optional)](#user-stories-optional)
-    - [Story 1 (Optional)](#story-1-optional)
-    - [Story 2 (Optional)](#story-2-optional)
+  - [Framework PodGroupPreBind Definition](#framework-podgroupprebind-definition)
+  - [DynamicResources PodGroupPreBind Implementation](#dynamicresources-podgroupprebind-implementation)
   - [Notes/Constraints/Caveats (Optional)](#notesconstraintscaveats-optional)
   - [Risks and Mitigations](#risks-and-mitigations)
+    - [Delayed Pod Binding](#delayed-pod-binding)
 - [Design Details](#design-details)
   - [Test Plan](#test-plan)
       - [Prerequisite testing updates](#prerequisite-testing-updates)
@@ -235,6 +235,10 @@ What is out of scope for this KEP? Listing non-goals helps to focus discussion
 and make progress.
 -->
 
+- Modify the scheduling algorithm for PodGroups.
+- Add new extension points for CompositePodGroups or Workloads. PreBind
+  extension points for other types may be considered as future work.
+
 ## Proposal
 
 <!--
@@ -246,18 +250,45 @@ The "Design Details" section below is for the real
 nitty-gritty.
 -->
 
-### User Stories (Optional)
+This enhancement describes two broad changes to `kube-scheduler`:
 
-<!--
-Detail the things that people will be able to do if this KEP is implemented.
-Include as much detail as possible so that people can understand the "how" of
-the system. The goal here is to make this feel real for users without getting
-bogged down.
--->
+- Expand the framework to include a new PodGroupPreBind extension point.
+- Implement the PodGroupPreBind extension point in the `DynamicResources`
+  plugin.
 
-#### Story 1 (Optional)
+Each of those changes is described in more depth below.
 
-#### Story 2 (Optional)
+### Framework PodGroupPreBind Definition
+
+PodGroupPreBind extensions are intended to perform work for a PodGroup after its
+member Pods have been scheduled and before any of its member Pods have begun to
+bind.
+
+PodGroupPreBind extensions will be invoked after the first set of Pods in the group have
+been scheduled and before dispatching bindings for those Pods. Subsequent
+scheduling cycles adding to a non-empty PodGroup will not invoke PodGroupPreBind
+again. If a previously scheduled PodGroup loses all of its member Pods and
+replacements are added, then the first set of those replacements will trigger a
+new invocation of the PodGroupPreBind extensions.
+
+The framework itself will not produce any side effects when running
+PodGroupPreBind extensions. All side effects are produced by the extensions
+themselves.
+
+### DynamicResources PodGroupPreBind Implementation
+
+The `DynamicResources` plugin will implement a PodGroupPreBind extension to
+allocate and reserve ("bind") [ResourceClaims for a PodGroup][kep-5729].
+
+When the `PodGroupBindingPhase` feature added by this enhancement is disabled,
+the plugin will continue binding ResourceClaims for PodGroups in its Pod-level
+PreBind extension. When the `PodGroupBindingPhase` feature is enabled, the
+Pod-level PreBind extension will only bind ResourceClaims for Pods and the
+PodGroupPreBind extension will only bind ResourceClaims for PodGroups.
+
+The process by which the plugin selects devices to allocate for ResourceClaims
+remains unchanged. That still occurs in the scheduling cycles of the individual
+Pods.
 
 ### Notes/Constraints/Caveats (Optional)
 
@@ -281,6 +312,19 @@ How will UX be reviewed, and by whom?
 
 Consider including folks who also work outside the SIG or subproject.
 -->
+
+#### Delayed Pod Binding
+
+Adding extra operations in between PodGroup scheduling and Pod binding means
+that `kube-scheduler` will need to track in-memory resources used by scheduled
+Pods for longer which may expose or exacerbate race conditions if that state is
+not properly synchronized.
+
+To mitigate, framework changes will be as lightweight as possible to prevent
+noticeable timing differences when no PodGroupPreBind extensions run. In
+addition, only the `DynamicResources` plugin will initially implement a
+PodGroupPreBind extension which will replace work already being done in the
+Pod-level PreBind extension.
 
 ## Design Details
 
