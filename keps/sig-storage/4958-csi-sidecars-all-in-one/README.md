@@ -1070,9 +1070,9 @@ Should be aware of pvc/pv and pod related persistent external storage failures e
 
 ###### Were upgrade and rollback tested? Was the upgrade->downgrade->upgrade path tested?
 
-A [manual kind test](https://github.com/kubernetes-csi/kubernetes-csi/pull/11)
-with two replicas and `maxUnavailable: 0` verified upgrade to AIO, disabling
-and re-enabling individual Lease election, rollback to individual sidecars,
+A manual kind test with two replicas and `maxUnavailable: 0` verified
+the upgrade to AIO, disabling and re-enabling individual Lease election,
+rollback to individual sidecars,
 and a second upgrade. A new PVC bound at each stage. The test did not cover
 continuous I/O on existing mounted volumes.
 
