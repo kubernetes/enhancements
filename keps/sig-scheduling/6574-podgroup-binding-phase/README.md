@@ -173,6 +173,21 @@ useful for a wide audience.
 A good summary is probably at least a paragraph in length.
 -->
 
+Pods are places onto Nodes by `kube-scheduler` in two steps: scheduling and
+binding. Scheduling determines an eligible placement for a Pod and binding
+commits that placement to the API server. When a group of Pods belongs to the
+same PodGroup, several Pods in the group go through the scheduling phases before
+they proceed to the binding phase. Currently, the `kube-scheduler` framework
+treats Pods during binding the same way whether or not they are members of a
+PodGroup. This makes it difficult for scheduling plugins, like
+`DynamicResources` which implements DRA, to coordinate once-per-PodGroup
+operations during binding.
+
+This enhancement describes the addition of a new PodGroupPreBind extension point
+to `kube-scheduler`. PodGroupPreBind extensions are invoked concurrently for
+several PodGroups, but always before the Pod-level PreBind extensions for the
+members of a PodGroup.
+
 ## Motivation
 
 <!--
@@ -184,12 +199,34 @@ demonstrate the interest in a KEP within the wider Kubernetes community.
 [experience reports]: https://github.com/golang/go/wiki/ExperienceReports
 -->
 
+Currently, scheduler plugins must infer when the Pods in a PodGroup have started
+binding from within the per-Pod PreBind extension point and perform any
+per-PodGroup steps there. That work must be attempted for every Pod in the group
+since the order in which they reach PreBind is non-deterministic, so a single
+Pod cannot be designated during scheduling to perform that work without risking
+that another Pod in the group may be bound first.
+
+For example, the `DynamicResources` scheduler plugin commits changes to
+ResourceClaims' `status.allocation` and `status.reservedFor` fields in a PreBind
+extension. When several Pods are sharing the same ResourceClaim are [allocated
+for their PodGroup][kep-5729], the scheduler attempts to allocate and reserve
+the ResourceClaim for the PodGroup during the PreBind phase for every single
+member Pod. One Pod will successfully allocate and reserve the claim while all
+of the others fail with a conflict and are retried. These conflicts and retries
+generate benign noise in logs, hurt performance, and stress-test
+`kube-scheduler`'s error handling which has
+[exposed](https://github.com/kubernetes/kubernetes/pull/139602)
+[bugs](https://github.com/kubernetes/kubernetes/pull/140478).
+
 ### Goals
 
 <!--
 List the specific goals of the KEP. What is it trying to achieve? How will we
 know that this has succeeded?
 -->
+
+- Increase performance and reliability when binding Pods sharing the same
+  ResourceClaim through their PodGroup.
 
 ### Non-Goals
 
@@ -828,3 +865,5 @@ Use this section if you need things from the project/SIG. Examples include a
 new subproject, repos requested, or GitHub details. Listing these here allows a
 SIG to get the process for these resources started right away.
 -->
+
+[kep-5729]: https://kep.k8s.io/5729
