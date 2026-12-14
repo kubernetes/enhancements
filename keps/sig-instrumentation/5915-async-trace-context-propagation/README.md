@@ -40,6 +40,7 @@
   - [Parent-Child Spans Across Reconciliations](#parent-child-spans-across-reconciliations)
   - [Controller-Side Annotation Injection](#controller-side-annotation-injection)
   - [In-Tree Admission Plugin in <code>kube-apiserver</code>](#in-tree-admission-plugin-in-kube-apiserver)
+  - [Mutating Admission Policy](#mutating-admission-policy)
   - [First-Class <code>ObjectMeta</code> Trace Context Field](#first-class-objectmeta-trace-context-field)
   - [Dedicated <code>TraceContext</code> Resource](#dedicated-tracecontext-resource)
 - [Infrastructure Needed (Optional)](#infrastructure-needed-optional)
@@ -70,6 +71,7 @@ Items marked with (R) are required *prior to targeting to a milestone / release*
 [kubernetes/website]: https://git.k8s.io/website
 [KEP-647]: /keps/sig-instrumentation/647-apiserver-tracing/README.md
 [KEP-2831]: /keps/sig-instrumentation/2831-kubelet-tracing/README.md
+[KEP-3962]: /keps/sig-api-machinery/3962-mutating-admission-policies/README.md
 
 ## Summary
 
@@ -173,7 +175,10 @@ End-to-end controller trace propagation works through four cooperating parts:
    and returns a JSONPatch setting `metadata.annotations["tracing.k8s.io/*"]` on
    the object. Because injection happens inside admission:
    - The annotation update is persisted atomically alongside the `.spec`
-     mutation, requiring zero extra API calls.
+     mutation, requiring zero extra API calls (trading an extra API call for an
+     in-cluster webhook HTTP round-trip on matching writes; see
+     [Mutating Admission Policy](#mutating-admission-policy) under Alternatives
+     for why in-process CEL policies cannot be used today).
    - The webhook ignores subresource requests (such as `/status`) and `UPDATE`
      requests where `.spec` did not change, preventing status updates from
      overwriting trace context or triggering watch loops.
@@ -802,8 +807,9 @@ traces to a cloud provider's tracing backend.
 In `kube-controller-manager`, extracting annotations and recording an in-memory
 span adds <1 microsecond per reconciliation pass; span export happens
 asynchronously via the OpenTelemetry SDK's batch span processor. When the
-optional mutating admission webhook is deployed, `.spec`-mutating
-`CREATE`/`UPDATE` requests incur a local cluster webhook round-trip (~0.5–2ms).
+optional mutating admission webhook is deployed, matching `CREATE`/`UPDATE`
+requests (excluding `/status` subresources) incur a local cluster webhook
+round-trip (~0.5-2ms) and admission serialization overhead.
 
 ###### Will enabling / using this feature result in non-negligible increase of resource usage (CPU, RAM, disk, IO, ...) in any components?
 
@@ -864,6 +870,10 @@ configured OTLP collector; it does not add new failure modes when
   a small CPU and memory overhead to `kube-controller-manager`, and deploying
   the mutating admission webhook adds ~83 bytes of annotation data to sampled
   objects.
+- Deploying the optional mutating admission webhook adds an in-cluster HTTP
+  round-trip (~0.5-2ms) and admission serialization overhead on matching
+  `CREATE`/`UPDATE` requests (excluding `/status` subresources), plus the
+  operational cost of running the webhook Deployment.
 
 ## Alternatives
 
@@ -897,6 +907,30 @@ Annotation injection could be implemented as a built-in admission plugin inside
 `kube-apiserver`. This was rejected because SIG API Machinery discourages new
 in-tree admission plugins when an out-of-tree `MutatingAdmissionWebhook` can
 achieve the same behavior using `kube-apiserver` webhook trace propagation.
+
+### Mutating Admission Policy
+
+Using a `MutatingAdmissionPolicy` ([KEP-3962], GA in `v1.36`) would execute
+mutations in-process inside `kube-apiserver`, avoiding webhook network latency
+and the operational overhead of running a separate webhook Deployment. However,
+`MutatingAdmissionPolicy` cannot inject trace context today because its CEL
+`request` variable (`kubernetes.AdmissionRequest`) does not expose incoming HTTP
+headers (`traceparent`, `tracestate`, `baggage`) or the request's OpenTelemetry
+`SpanContext`.
+
+Extending `MutatingAdmissionPolicy` CEL in `kube-apiserver` to expose incoming
+HTTP headers or trace context was not proposed in this KEP because it would add
+a new, permanent public CEL admission API surface in `kube-apiserver` (and still
+require CEL expressions to handle dynamic propagator keys, clearing stale
+`tracing.k8s.io/*` annotations on untraced writes, and desired-state diffing
+across arbitrary resource kinds, including resources without a `.spec` field).
+By contrast, `kube-apiserver` already propagates OpenTelemetry HTTP headers to
+admission webhooks from [KEP-647] (extended in this KEP to preserve incoming
+caller headers when `kube-apiserver`'s own span is unsampled) with no new public
+API fields. Because controllers and `k8s.io/component-base/tracing` depend only
+on the `tracing.k8s.io/*` annotation convention, operators can migrate to a
+`MutatingAdmissionPolicy` without controller changes if CEL admission policies
+expose trace context in the future.
 
 ### First-Class `ObjectMeta` Trace Context Field
 
