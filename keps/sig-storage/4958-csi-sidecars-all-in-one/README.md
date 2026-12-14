@@ -90,8 +90,7 @@ tags, and then generate with `hack/update-toc.sh`.
   - [Overview](#overview)
   - [User Stories (Optional)](#user-stories-optional)
   - [Notes/Constraints/Caveats (Optional)](#notesconstraintscaveats-optional)
-  - [Risks and Mitigations](#risks-and-mitigations)
-- [Design Details](#design-details)
+  - [Design Details](#design-details)
     - [Glossary](#glossary)
     - [AIO Monorepo](#aio-monorepo)
       - [Release Management](#release-management)
@@ -101,6 +100,7 @@ tags, and then generate with `hack/update-toc.sh`.
       - [Individual repo history](#individual-repo-history)
       - [Reproducible builds &amp; Dependencies Management](#reproducible-builds--dependencies-management)
       - [Lease migration strategy](#lease-migration-strategy)
+    - [Risks And Mitigations](#risks-and-mitigations)
     - [Development workflow](#development-workflow)
   - [MileStone](#milestone)
     - [Milestone-modify-entrypoints-of-existing-sidecars-to-integrate-it-seamlessly-with-the-AIO-sidecar](#milestone-modify-entrypoints-of-existing-sidecars-to-integrate-it-seamlessly-with-the-aio-sidecar)
@@ -434,34 +434,7 @@ Go in to as much detail as necessary here.
 This might be a good place to talk about core concepts and how they relate.
 -->
 
-### Risks and Mitigations
-
-- AIO can hold some Leases indefinitely while waiting for another. This
-  blocks both AIO and the individual controllers whose Leases it holds.
-  Check the remaining holders and complete the upgrade or rollback.
-
-- Breaking Changes Amplification: Breaking changes in one component forces the single release to be a breaking change
-
-- Vulnerability Blast Radius: Vulnerability that might affects one component affects all other components
-
-  This risk is considered acceptable. An analysis showed that most recent vulnerabilities were in shared dependencies (like parsers or metric libraries) that affected all sidecars anyway. The benefit of simplified patching outweighs this risk.
-
-  Full discussion in: https://docs.google.com/document/d/1SD4YRas_qXMP363L4j3WBTV_F9anq-5FM5gdGmJq7h0/edit?usp=sharing
-
-- Panic Propagation: Panic in one component restarts the sidecar
-
-  For each sidecar define where in the stack a panic should be caught to possibly restart the controller.
-
-  List of fixed issues related with panics:
-  - https://github.com/kubernetes-csi/external-provisioner/issues/839
-  - https://github.com/kubernetes-csi/external-provisioner/issues/582
-  - https://github.com/kubernetes-csi/external-attacher/issues/502
-
-  > panic like OOM doesn't count into this type(perhaps no good way to reduce the blast radius)
-
-- Synchronization Complexity: Maintaining code consistency between the AIO MonoRepo and the individual repositories during the transition period (before full deprecation) requires careful management.
-
-## Design Details
+### Design Details
 
 <!--
 This section should contain enough information that the specifics of your
@@ -590,6 +563,35 @@ Leases cannot fence a partitioned holder that continues issuing requests.
 Node-local sidecars such as node-driver-registrar do not use this migration.
 See [Upgrade / Downgrade Strategy](#upgrade--downgrade-strategy) for rollout
 and rollback procedures.
+
+
+#### Risks And Mitigations
+
+- AIO can hold some Leases indefinitely while waiting for another. This
+  blocks both AIO and the individual controllers whose Leases it holds.
+  Check the remaining holders and complete the upgrade or rollback.
+
+- Breaking Changes Amplification: Breaking changes in one component forces the single release to be a breaking change
+
+- Vulnerability Blast Radius: Vulnerability that might affects one component affects all other components
+
+  This risk is considered acceptable. An analysis showed that most recent vulnerabilities were in shared dependencies (like parsers or metric libraries) that affected all sidecars anyway. The benefit of simplified patching outweighs this risk.
+  
+  Full discussion in: https://docs.google.com/document/d/1SD4YRas_qXMP363L4j3WBTV_F9anq-5FM5gdGmJq7h0/edit?usp=sharing
+
+- Panic Propagation: Panic in one component restarts the sidecar
+  
+  For each sidecar define where in the stack a panic should be caught to possibly restart the controller. 
+  
+  List of fixed issues related with panics:
+  - https://github.com/kubernetes-csi/external-provisioner/issues/839
+  - https://github.com/kubernetes-csi/external-provisioner/issues/582 
+  - https://github.com/kubernetes-csi/external-attacher/issues/502
+
+  > panic like OOM doesn't count into this type(perhaps no good way to reduce the blast radius)
+
+- Synchronization Complexity: Maintaining code consistency between the AIO MonoRepo and the individual repositories during the transition period (before full deprecation) requires careful management.
+
 
 
 #### Development workflow
