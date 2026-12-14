@@ -553,9 +553,8 @@ coordinates the handoff.
    If the API server denies access, AIO reports the affected Lease and
    the failed operation, then exits.
 
-On graceful shutdown with `--feature-gates=ReleaseLeaderElectionOnExit=true`,
-AIO waits for workers to stop, then releases the individual Leases before
-releasing the consolidated Lease.
+During graceful shutdown, AIO must stop all workers before voluntarily
+releasing any Lease.
 
 The probe monitors only the consolidated Lease. It returns HTTP 500 if AIO
 still considers itself the leader more than 20 seconds after the Lease expires.
