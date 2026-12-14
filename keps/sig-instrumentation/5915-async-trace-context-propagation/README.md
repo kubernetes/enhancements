@@ -148,19 +148,24 @@ End-to-end controller trace propagation works through four cooperating parts:
 
 1. **HTTP Context Propagation to Admission Webhooks (`client-go` and
    `kube-apiserver`)**:
-   When a traced client or controller makes a `Create`, `Update`, or `Patch`
-   call to `kube-apiserver`, `client-go` sends the active span's W3C trace
-   context HTTP headers (`traceparent`, `tracestate`, `baggage`). In [KEP-647],
-   `kube-apiserver` only accepts incoming `traceparent` headers as a parent span
-   for its own internal tracing when the caller belongs to `system:masters` or
-   `system:monitoring`; for all other callers (including controllers running
-   under dedicated ServiceAccounts), `kube-apiserver` starts a new root trace so
-   unprivileged callers cannot force `kube-apiserver` to export internal API
-   server spans. When `kube-apiserver` calls admission webhooks, if
-   `kube-apiserver`'s own span is not sampled (or when forwarding context to
-   webhooks), `kube-apiserver` passes through the incoming request's original
-   `traceparent` header rather than overwriting it with an unsampled internal
-   `kube-apiserver` span header.
+   - *Current state*: When a traced client wrapped with `tracing.WrapperFor`
+     makes a `Create`, `Update`, or `Patch` call to `kube-apiserver`,
+     `client-go` sends the active span's W3C trace context HTTP headers
+     (`traceparent`, `tracestate`, `baggage`). Under [KEP-647], `kube-apiserver`
+     only accepts incoming `traceparent` headers as a parent span for its own
+     internal tracing when the caller belongs to `system:masters` or
+     `system:monitoring`. For all other callers (including controllers running
+     under dedicated ServiceAccounts), `kube-apiserver` starts a new root trace
+     so unprivileged callers cannot force internal API server span export.
+     Today, when `--tracing-config-file` is set and that internal root span is
+     not sampled, outbound `AdmissionReview` calls to admission webhooks
+     propagate `kube-apiserver`'s unsampled internal span header instead of the
+     caller's incoming `traceparent`.
+   - *New in this KEP*: Update `kube-apiserver` so that when its own server span
+     is unsampled, it passes through the incoming request's original trace
+     context headers on outbound admission webhook calls rather than overwriting
+     them with an unsampled internal `kube-apiserver` span header (matching the
+     existing pass-through behavior when `--tracing-config-file` is unset).
 2. **Atomic Out-of-Tree Context Injection (`MutatingAdmissionWebhook`)**:
    A mutating admission webhook (hosted as a new `sig-instrumentation`
    sub-project in `kubernetes-sigs`) receives the `AdmissionReview` HTTP request
@@ -194,12 +199,13 @@ End-to-end controller trace propagation works through four cooperating parts:
 
 - **Story 1 — Debugging Slow or Failed Workload Rollouts**:
   As a cluster operator, I want to diagnose why a `Deployment` rollout is
-  stalling or taking longer than expected. With `APIServerTracing`,
-  `ControllerManagerTracing`, and the tracing mutating admission webhook
-  enabled, I can inspect the `Deployment` mutation trace and follow Span Links
-  to the `Deployment` controller's `reconcile Deployment` trace and the
-  `ReplicaSet` controller's `reconcile ReplicaSet` trace, pinpointing whether
-  latency occurred in admission, workqueue queuing, or child pod creation.
+  stalling or taking longer than expected. With `kube-apiserver` tracing
+  (`--tracing-config-file`), `ControllerManagerTracing`, and the tracing
+  mutating admission webhook enabled, I can inspect the `Deployment` mutation
+  trace and follow Span Links to the `Deployment` controller's `reconcile
+  Deployment` trace and the `ReplicaSet` controller's `reconcile ReplicaSet`
+  trace, pinpointing whether latency occurred in admission, workqueue queuing,
+  or child pod creation.
 - **Story 2 — On-Demand Tracing of a Specific Mutation**:
   As a cluster administrator debugging a live cluster where
   `SamplingRatePerMillion` is set to `0` (or a low baseline rate), I want to
@@ -314,14 +320,14 @@ and starts a new root trace for its own internal spans. When
 `--tracing-config-file` is not configured on `kube-apiserver`, its
 `NoopTracerProvider` already passes the caller's W3C trace context headers
 through to admission webhooks. However, when `--tracing-config-file` is
-configured (`APIServerTracing`, GA in `v1.34`), if `kube-apiserver` did not
-sample that new root trace, outbound `AdmissionReview` HTTP calls to webhooks
-previously propagated `kube-apiserver`'s unsampled internal span header,
-overwriting the caller's original `traceparent`. To make webhook context
-propagation consistent and allow controllers and other authorized callers to
-propagate trace context to webhooks without granting them `system:masters` or
-`system:monitoring` permissions, `k8s.io/apiserver` records the incoming
-request's remote `SpanContext` on the request context
+configured ([KEP-647], GA in `v1.34`, feature gate removed in `v1.37`), if
+`kube-apiserver` did not sample that new root trace, outbound `AdmissionReview`
+HTTP calls to webhooks previously propagated `kube-apiserver`'s unsampled
+internal span header, overwriting the caller's original `traceparent`. To make
+webhook context propagation consistent and allow controllers and other
+authorized callers to propagate trace context to webhooks without granting them
+`system:masters` or `system:monitoring` permissions, `k8s.io/apiserver` records
+the incoming request's remote `SpanContext` on the request context
 (`k8s.io/apiserver/pkg/endpoints/request`) when `kube-apiserver`'s own server
 span is unsampled and injects it on outbound admission webhook calls
 (`k8s.io/apiserver/pkg/util/webhook`).
