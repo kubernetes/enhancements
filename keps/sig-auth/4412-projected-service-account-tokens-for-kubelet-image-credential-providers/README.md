@@ -154,7 +154,7 @@ Items marked with (R) are required *prior to targeting to a milestone / release*
 - [x] "Implementation History" section is up-to-date for milestone
 - [x] User-facing documentation has been created in [kubernetes/website], for publication to [kubernetes.io]
   - [x] Tasks: [Service account token for image pulls](https://kubernetes.io/docs/tasks/administer-cluster/kubelet-credential-provider/#service-account-token-for-image-pulls), [Configure a kubelet credential provider](https://kubernetes.io/docs/tasks/administer-cluster/kubelet-credential-provider/#configure-a-kubelet-credential-provider)
-  - [ ] Concepts: describe this feature and its [limitations](#notesconstraintscaveats-optional) on the [Images](https://kubernetes.io/docs/concepts/containers/images/#kubelet-credential-provider) page, in the v1.37 docs (`main`) and again for v1.38
+  - [ ] Concepts: describe this feature and its [limitations](#notesconstraintscaveats-optional) on the [Images](https://kubernetes.io/docs/concepts/containers/images/#kubelet-credential-provider) page, in the v1.37 docs (`main`) and again for v1.39
 - [x] Supporting documentation—e.g., additional design documents, links to mailing list discussions/SIG meetings, relevant PRs/issues, release notes
 
 <!--
@@ -870,7 +870,7 @@ enhancement:
 
 This feature is feature gated so explicit opt-in is required on upgrade and explicit opt-out is required on downgrade.
 
-As of v1.38 both `KubeletServiceAccountTokenForCredentialProviders` and
+As of v1.39 both `KubeletServiceAccountTokenForCredentialProviders` and
 `ServiceAccountNodeAudienceRestriction` are locked to enabled and can no longer be disabled.
 Opting into service account tokens for a given provider is still explicit, because it requires
 setting `tokenAttributes` in the kubelet credential provider configuration. A cluster that
@@ -968,7 +968,7 @@ The KAS feature gate doesn't need to be enabled for the kubelet feature to work.
 
 If the KAS feature gate is not enabled, there will be no validation of the audience requested by the kubelet, and the kubelet will be able to request tokens for any audience. This is not recommended.
 
-As of v1.38 both gates are GA and locked to enabled, so the feature can no longer be disabled
+As of v1.39 both gates are GA and locked to enabled, so the feature can no longer be disabled
 via feature gates. The gates remain present but non-functional for at least 2 releases before
 being removed. Disabling the behavior for a given provider is still possible by removing
 `tokenAttributes` from that provider's entry in the kubelet credential provider configuration.
@@ -1011,7 +1011,7 @@ These steps need to be performed on all nodes in the cluster.
 After restarting the kubelet on all nodes, remove the allowed audiences for which the kubelet is allowed to generate service account tokens for image pulls in KAS by
 removing the previous `ClusterRole` or `Role` with the `request-serviceaccounts-token-audience` verb, along with the corresponding `ClusterRoleBinding` or `RoleBinding` that binds the role to the kubelet.
 
-As of v1.38 step 2 is no longer available, because the gates are locked to enabled. Steps 1 and
+As of v1.39 step 2 is no longer available, because the gates are locked to enabled. Steps 1 and
 3 are still sufficient to stop the kubelet from using service account tokens for image pulls,
 since a provider only participates when `tokenAttributes` is set on it. This is why
 `disable-supported` remains `true`: the opt-in for this feature is the provider configuration
@@ -1420,7 +1420,8 @@ Major milestones might include:
 
 1.33: Alpha release
 1.34: Beta release
-1.38: GA release
+1.39: GA release
+2026-12: GA moved from v1.38 to v1.39; the feature gates remain beta in v1.38
 
 ## Drawbacks
 
