@@ -1,6 +1,9 @@
 title: Volume Replication
 kep-number: 6567
 authors:
+  - "@fOO223Fr"
+  - "@Madhu-1"
+  - "@Nikhil-Ladha"
   - "@nixpanic"
 owning-sig: sig-storage
 participating-sigs:
