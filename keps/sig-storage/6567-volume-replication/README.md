@@ -108,10 +108,12 @@ but is **not** a lift-and-shift of today's
 and controller/sidecar packaging must meet SIG Storage norms.
 
 The CSI-Addons volume replication RPCs (including
-`GetReplicationDestinationInfo`) are intended to be **proposed for inclusion in
-the CSI specification**, so that drivers implement replication through CSI
-itself. CSI-Addons is a prototype and a source of design input only: **the final
-solution does not depend on CSI-Addons**. It needs neither the CSI-Addons
+`GetReplicationDestinationInfo`) are **proposed for inclusion in the CSI
+specification** in
+[container-storage-interface/spec#616](https://github.com/container-storage-interface/spec/pull/616),
+so that drivers implement replication through CSI itself. This KEP depends on
+that proposal. CSI-Addons is a prototype and a source of design input only:
+**the final solution does not depend on CSI-Addons**. It needs neither the CSI-Addons
 sidecar, controller or CRDs nor the CSI-Addons gRPC service.
 
 Migration from CSI-Addons to these APIs is out of scope. It is the responsibility
@@ -183,8 +185,10 @@ of any one orchestrator:
   `resync`) unless SIG review requires a different control surface.
 - Document a **driver contract** at the Kubernetes-API level. The replication
   RPCs it relies on are proposed for inclusion in the CSI specification as a
-  parallel track, derived from the prototype's replication RPCs (this KEP does
-  not itself finalize RPC order-of-operations).
+  parallel track in
+  [CSI spec PR #616](https://github.com/container-storage-interface/spec/pull/616),
+  derived from the prototype's replication RPCs (this KEP does not itself
+  finalize RPC order-of-operations).
 - Remove the need for out-of-tree replication components: once the replication
   RPCs are part of CSI, the Kubernetes replication API, controller and sidecar
   are all that is required.
@@ -276,6 +280,10 @@ replicated volumes get a Kubernetes representation without being re-created.
   not passed to the driver (see [Secrets](#secrets)).
 - Alpha implementation is expected out-of-tree (CRDs + controller + sidecar),
   similar to external snapshotter history.
+- Dependency: the CSI replication RPCs proposed in
+  [CSI spec PR #616](https://github.com/container-storage-interface/spec/pull/616).
+  The controller and sidecar can only call a driver once those RPCs are part of
+  a CSI specification release, so this KEP follows the outcome of that review.
 - The API group of the existing prototype (`replication.storage.openshift.io`)
   is not vendor-neutral and must not be the upstream group.
 
@@ -759,10 +767,12 @@ and release process are open (see Infrastructure Needed).
 
 ### CSI replication RPCs (proposed)
 
-The RPCs below are taken from the prototype's replication specification and will
-be **proposed** for inclusion in the CSI specification. **They are not final.**
-Names, fields, capabilities and error semantics may change during review of that
-proposal, and this section will be updated to follow it.
+The RPCs below are taken from the prototype's replication specification and are
+**proposed** for inclusion in the CSI specification in
+[CSI spec PR #616](https://github.com/container-storage-interface/spec/pull/616)
+(alpha RPCs for volume replication), which is a dependency of this KEP. **They
+are not final.** Names, fields, capabilities and error semantics may change
+during review of that proposal, and this section will be updated to follow it.
 
 #### `EnableVolumeReplication`, `DisableVolumeReplication`, `GetVolumeReplicationInfo`, `GetReplicationDestinationInfo`
 
@@ -854,8 +864,10 @@ destination volume was pre-created; otherwise the CO leaves it empty.
 - **The CSI specification** will define the replication RPC request/response
   semantics and normative operation sequences. The volume replication RPCs of
   the prototype, including `GetReplicationDestinationInfo` and its
-  `GET_REPLICATION_DESTINATION_INFO` capability, will be proposed for inclusion
-  there as a parallel track.
+  `GET_REPLICATION_DESTINATION_INFO` capability, are proposed for inclusion
+  there in
+  [CSI spec PR #616](https://github.com/container-storage-interface/spec/pull/616) as a
+  parallel track.
 
 **Known gaps that alpha must not pretend are solved** (non-exhaustive):
 
@@ -956,7 +968,8 @@ the namespaced object.
 
 <<[UNRESOLVED infrastructure]>>
 Decide the repository home for the alpha CRDs and controller/sidecar (within
-kubernetes-csi), CI, and the process for proposing the replication RPCs to the
-CSI specification. The gRPC contract is intended to move into the CSI
-specification.
+kubernetes-csi), CI, and the process for getting the replication RPCs accepted
+into the CSI specification
+([CSI spec PR #616](https://github.com/container-storage-interface/spec/pull/616)).
+The gRPC contract is intended to move into the CSI specification.
 <<[/UNRESOLVED]>>
