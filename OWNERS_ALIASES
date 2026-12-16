@@ -93,8 +93,8 @@ aliases:
   sig-release-leads:
     - Verolop
     - cpanato
-    - jeremyrickard
     - justaugustus
+    - katcosgrove
     - puerco
     - saschagrunert
   sig-scalability-leads:
