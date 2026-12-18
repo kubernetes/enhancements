@@ -2,25 +2,48 @@ title: Promoting Cloud Provider Labels to GA
 kep-number: 837
 authors:
   - "@andrewsykim"
+  - "@danbruno101"
 owning-sig: sig-cloud-provider
 participating-sigs:
   - sig-node
   - sig-storage
+  - sig-api-machinery
+  - sig-autoscaling
 reviewers:
   - "@dims"
-  - "@liggit"
+  - "@liggitt"
   - "@msau42"
   - "@saad-ali"
   - "@thockin"
+  - "@cheftako"
+  - "@joelspeed"
 approvers:
   - "@thockin"
-  - "@liggit"
+  - "@liggitt"
+  - "@elmiko"
 editor: TBD
 creation-date: 2019-02-15
-last-updated: 2019-02-15
+last-updated: 2026-12-14
 status: implementable
 see-also:
   - "/keps/sig-node/20190130-node-os-arch-labels.md"
 
-latest-milestone: "0.0"
-stage: "alpha"
+stage: alpha
+latest-milestone: "v1.39"
+milestone:
+  alpha: "v1.40"
+  beta: "v1.41"
+  stable: "v1.45"
+
+feature-gates:
+ - name: RejectDeprecatedTopologyLabels
+   components:
+    - kube-apiserver
+ - name: OmitDeprecatedTopologyLabels
+   components:
+    - cloud-controller-manager
+disable-supported: true
+
+metrics:
+  - apiserver_deprecated_node_label_usage_total
+  - cloud_node_controller_topology_label_corrections_total
