@@ -143,19 +143,23 @@ checklist items _must_ be updated for the enhancement to be released.
 Items marked with (R) are required *prior to targeting to a milestone / release*.
 
 - [x] (R) Enhancement issue in release milestone, which links to KEP dir in [kubernetes/enhancements] (not the initial KEP PR)
-- [ ] (R) KEP approvers have approved the KEP status as `implementable`
+- [x] (R) KEP approvers have approved the KEP status as `implementable`
 - [x] (R) Design details are appropriately documented
 - [x] (R) Test plan is in place, giving consideration to SIG Architecture and SIG Testing input (including test refactors)
-  - [ ] e2e Tests for all Beta API Operations (endpoints)
-  - [ ] (R) Ensure GA e2e tests meet requirements for [Conformance Tests](https://github.com/kubernetes/community/blob/master/contributors/devel/sig-architecture/conformance-tests.md)
-  - [ ] (R) Minimum Two Week Window for GA e2e tests to prove flake free
+  - [x] e2e Tests for all Beta API Operations (endpoints): `GetMetadataAllocated` and `GetMetadataDelta` are covered by the [snapshot-metadata e2e test suite](https://github.com/kubernetes/kubernetes/blob/8b09f925a77a82c13231a6d8b486263e9fb0c84a/test/e2e/storage/testsuites/snapshot-metadata.go)
+  - [ ] ~~(R) Ensure GA e2e tests meet requirements for [Conformance Tests](https://github.com/kubernetes/community/blob/master/contributors/devel/sig-architecture/conformance-tests.md)~~ not applicable: this is an optional, out-of-tree feature that depends on a CSI driver and a backup application, and adds no Kubernetes API endpoints served by kube-apiserver
+  - [ ] (R) Minimum Two Week Window for GA e2e tests to prove flake free <!-- TODO: link k8s-triage / testgrid once verified -->
 - [x] (R) Graduation criteria is in place
-  - [ ] (R) [all GA Endpoints](https://github.com/kubernetes/community/pull/1806) must be hit by [Conformance Tests](https://github.com/kubernetes/community/blob/master/contributors/devel/sig-architecture/conformance-tests.md)
+  - [ ] ~~(R) [all GA Endpoints](https://github.com/kubernetes/community/pull/1806) must be hit by [Conformance Tests](https://github.com/kubernetes/community/blob/master/contributors/devel/sig-architecture/conformance-tests.md)~~ not applicable, see above
 - [ ] (R) Production readiness review completed
 - [ ] (R) Production readiness review approved
 - [ ] "Implementation History" section is up-to-date for milestone
 - [ ] User-facing documentation has been created in [kubernetes/website], for publication to [kubernetes.io]
-- [ ] Supporting documentation—e.g., additional design documents, links to mailing list discussions/SIG meetings, relevant PRs/issues, release notes
+  - [x] Beta blog: [CSI Changed Block Tracking beta](https://kubernetes.io/blog/2026/09/14/csi-changed-block-tracking-beta/)
+  - [ ] <!-- TODO: link concept/task docs, or website PR for GA -->
+- [x] Supporting documentation—e.g., additional design documents, links to mailing list discussions/SIG meetings, relevant PRs/issues, release notes
+  - [Data Protection WG meeting notes](https://docs.google.com/document/d/15tLCV3csvjHbKb16DVk-mfUmFry_Rlwo-2uG6KNGsfw/edit)
+  - [external-snapshot-metadata releases](https://github.com/kubernetes-csi/external-snapshot-metadata/releases)
 
 <!--
 **Note:** This checklist is iterative and should be reviewed and updated every time this enhancement is being considered for a milestone.
@@ -1260,6 +1264,11 @@ The E2E tests can be found in
 [test/e2e/storage/testsuites/snapshot-metadata.go](https://github.com/kubernetes/kubernetes/blob/8b09f925a77a82c13231a6d8b486263e9fb0c84a/test/e2e/storage/testsuites/snapshot-metadata.go)
 in the `kubernetes` repository.
 
+A stress test for concurrent requests is added in
+[kubernetes/kubernetes#141372](https://github.com/kubernetes/kubernetes/pull/141372).
+
+<!-- TODO: add testgrid and k8s-triage links showing no non-infra flakes in the last month -->
+
 The prototype project of this KEP contains a [sample gRPC client][2] that can be
 used to simulate gRPC requests to the `SnapshotMetadata` service.
 
@@ -1327,8 +1336,22 @@ on performance metrics.
 
 #### GA
 
-* CSI drivers include the `SnapshotMetadata` service as part of their distros.
-* Allowing time for user feedback.
+* At least two storage providers (CSI drivers) and two backup applications
+  have implemented the `SnapshotMetadata` service and client, respectively,
+  and are in production use. <!-- TODO: name vendors once public, e.g. Ceph/ODF, VMware, Velero/OADP, Kasten -->
+* The `SnapshotMetadata` API and the `SnapshotMetadataService` CR are stable
+  (including the `spec.baseSnapshotExistenceOptional` field added during beta),
+  with no further breaking changes planned.
+* e2e tests have run without non-infra related flakes for at least two weeks,
+  and a stress test covering concurrent `GetMetadataAllocated` and
+  `GetMetadataDelta` requests is in place
+  ([kubernetes/kubernetes#141372](https://github.com/kubernetes/kubernetes/pull/141372)).
+  <!-- TODO: link k8s-triage / testgrid once verified -->
+* Behavior under concurrent load is decided and documented: the gRPC status
+  code returned when the service cannot accept a request right now, and how
+  clients should retry. <!-- TODO: record the decision (open WG question: ResourceExhausted vs Aborted) -->
+* Feedback gathered during beta has been addressed, and there are no major
+  outstanding bugs.
 
 <!--
 **Note:** Generally we also wait at least two releases between beta and
@@ -1552,9 +1575,9 @@ Longer term, we may want to require automated upgrade/rollback tests, but we
 are missing a bunch of machinery and tooling and can't do that now.
 -->
 
-No such testing was done.
 This is CSI driver specific as the `external-snapshot-metadata`
 sidecar is an optional component of a CSI driver.
+<!-- TODO: add evidence of upgrade->downgrade->upgrade testing, or state that it was not done -->
 
 ###### Is the rollout accompanied by any deprecations and/or removals of features, APIs, fields of API types, flags, etc.?
 
