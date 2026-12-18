@@ -93,16 +93,24 @@ tags, and then generate with `hack/update-toc.sh`.
   - [<code>ClusterProperty</code> CRD](#clusterproperty-crd)
   - [Well known properties](#well-known-properties)
     - [Property: <code>cluster.clusterset.k8s.io</code>](#property-clusterclustersetk8sio)
+      - [Use cases](#use-cases)
+      - [Producers](#producers)
       - [Uniqueness](#uniqueness)
       - [Lifespan](#lifespan)
       - [Contents](#contents)
       - [Consumers](#consumers)
       - [Notable scenarios](#notable-scenarios)
     - [Property: <code>clusterset.k8s.io</code>](#property-clustersetk8sio)
+      - [Use cases](#use-cases-1)
+      - [Producers](#producers-1)
       - [Lifespan](#lifespan-1)
       - [Contents](#contents-1)
       - [Consumers](#consumers-1)
   - [Additional Properties](#additional-properties)
+    - [New property proposal template](#new-property-proposal-template)
+    - [Property Ladder](#property-ladder)
+    - [Conformance](#conformance)
+    - [Versioning and deprecation](#versioning-and-deprecation)
   - [Notes/Constraints/Caveats](#notesconstraintscaveats)
     - [Note: On ClusterProperty.value max length validation](#note-on-clusterpropertyvalue-max-length-validation)
   - [Risks and Mitigations](#risks-and-mitigations)
@@ -393,7 +401,26 @@ purposefully in accordance with [RFC-2119](https://tools.ietf.org/html/rfc2119).
 
 #### Property: `cluster.clusterset.k8s.io`
 
+**Status**: Core
+
 Contains a unique identifier for the containing cluster.
+
+
+##### Use cases
+
+*   Uniquely identify a cluster within its ClusterSet, see [ClusterSet
+    membership](#clusterset-membership) and [Multi-tenant
+    controllers](#multi-tenant-controllers).
+*   Disambiguate each backend pod of a headless multi-cluster service via DNS,
+    see [Multi-Cluster Services](#multi-cluster-services).
+*   Identify the cluster from which a given set of logs/metrics/events
+    originated, see [Diagnostics](#diagnostics).
+
+
+##### Producers
+
+*   The producer that assigns the cluster id **must** publish it while the
+    cluster is a member of a ClusterSet.
 
 
 ##### Uniqueness
@@ -450,8 +477,25 @@ the same ClusterSet.
 
 #### Property: `clusterset.k8s.io`
 
+**Status**: Core
+
 Contains an identifier that relates the containing cluster to the ClusterSet in
 which it belongs.
+
+
+##### Use cases
+
+*   Determine if a given cluster is in a ClusterSet and which one, see
+    [ClusterSet membership](#clusterset-membership).
+*   Be aware of a cluster joining a ClusterSet or moving from one ClusterSet
+    to another, see [Joining or moving between
+    ClusterSets](#joining-or-moving-between-clustersets).
+
+
+##### Producers
+
+*   The producer that manages membership **must** publish this property when
+    the cluster joins the ClusterSet and remove it when the cluster leaves.
 
 
 ##### Lifespan
@@ -486,6 +530,100 @@ following suffixes are reserved for Kubernetes and related projects: `.k8s.io`,
 free to use non-namespaced properties (e.g. `fingerprint`) as they see fit, but
 any shared tooling should use appropriately namespaced names.
 
+We foresee that there will be more properties that the community wants to adopt as "well known" properties. Thus, we want to define a process for adopting a property to be a well known property in the future.
+First, we would like to propose a template for everyone to fill in order to propose a new property,
+and then we will define a "property ladder" that describes the process of adopting a property to be a well known property.
+
+In the rest of this section, we use the terms producer and consumer instead of implementer since there can be more than one party that publishes properties in the same cluster.
+A **producer** publishes `ClusterProperty` objects in a cluster, e.g. a cloud provider, a cluster manager or a cluster admin, and a **consumer** reads them.
+
+#### New property proposal template
+
+```
+The requirements below use the keywords **must, should,** and **may**
+purposefully in accordance with [RFC-2119](https://tools.ietf.org/html/rfc2119).
+
+#### Property: `[INSERT PROPERTY NAME HERE]`
+
+**Status**: [Standard or Core]
+
+##### Use cases
+
+[Describe the motivation and context of this property]
+
+##### Producers
+
+[If this property becomes core, which categories of producers must publish it and under what conditions?]
+
+##### Uniqueness
+
+[Describe the uniqueness requirements]
+
+##### Lifespan
+
+[Describe the lifespan requirements]
+
+##### Contents
+
+[Describe the content requirements]
+
+##### Consumers
+
+[Describe how consumers should use this property]
+
+##### Notable scenarios (optional)
+
+[Describe the targeted scenario and any other special note to this property]
+```
+
+#### Property Ladder
+Here is the three-tiered approach to adopting a property to be a well known property in the About API:
+
+1. **Third Party Property Stage**: A third party property is an additional property not defined in this KEP, as described at the beginning of this section. This property cannot use the reserved suffixes and is not required to be published by any producer. Two producers may come up with similar properties, e.g. `fingerprint.a.com` and `fingerprint.b.com`, but the names cannot conflict with each other or with a well known property since each producer uses its own suffix.
+
+2. **Standard Property Stage**: One can propose to add a property to be a **standard** property which means if anyone publishes the property with the same name, it must follow the same definition and rules described in the KEP. Not all producers are required to publish the property.
+   The process for proposing a standard property is as follows:
+    * The property sponsor must present a discussion agenda with clear use cases and motivation at a [SIG-Multicluster meeting](https://tinyurl.com/sig-multicluster-notes).
+    * The property sponsor opens a PR to add the property to the About API KEP using the template above. The SIG approvers review the PR like any other change to the KEP.
+    * The KEP PR must list 2 or more producer projects that already publish `ClusterProperty` objects and commit to publishing the proposed property once the PR is merged. They do not have to publish it under their own suffixes first (see [Conformance](#conformance)).
+    * The property gets a new name under a reserved suffix, e.g. `fingerprint.k8s.io`. The producers and the consumers of the similar additional properties would need to support both the old and the new names for a while.
+
+3. **Core Property Stage**: After a property has maintained standard status for at least 6 months and has 3 or more producers, one can propose to elevate it to a **core** property. The property must not be deprecated. The 6 months are counted from the day the PR that made it a standard property was merged.
+   The process for proposing a core property is as follows:
+    * The property sponsor opens a PR to elevate the property to the **core** group in the About API KEP. The SIG approvers review the PR like any other change to the KEP.
+    * The KEP PR must list 3 or more producer projects with valid [conformance reports](#conformance) for the standard property.
+    * A producer must publish each core property if it meets the criteria listed in the **Producers** section for that property.
+
+This three-tiered approach ensures that properties are thoroughly vetted before becoming required components of the About API.
+
+#### Conformance
+We follow the approach of [ClusterProfile](https://github.com/kubernetes-sigs/cluster-inventory-api/tree/main/conformance) and [Gateway API](https://github.com/kubernetes-sigs/gateway-api/tree/main/conformance/reports) for conformance.
+The [About API repo](https://github.com/kubernetes-sigs/about-api) will host the conformance tests with checks for each standard and core property.
+
+A KEP PR to add a standard property or promote one to core must link to the corresponding conformance test PR in the About API repo.
+At least 2 of the producer projects listed in the KEP PR must approve the test PR before the KEP PR can be merged.
+
+When proposing a standard property, each listed producer that already publishes an equivalent additional property must include passing results from the proposed tests in the KEP PR.
+For example, if the producers of `fingerprint.a.com` and `fingerprint.b.com` propose `fingerprint.k8s.io` as a single standard property, each runs the same tests against the name it already uses.
+The producer that originally defined each additional property must submit or approve the tests for it.
+
+Each producer runs the tests on a cluster where it publishes the properties and submits the report to the About API repo as a PR.
+The report must include the version number of the conformance tests and the date the report was submitted.
+Each report includes the checks for the core properties the producer must publish and the standard properties it supports. All checks must pass, including the check that each required core property is present.
+
+We propose that a passing report be valid for 6 months from the day it was submitted, provided the producer used the latest version of the conformance tests on that day.
+We consider a producer conformant as long as it has a valid report. Adding a new standard or core property does not invalidate an existing report.
+
+The About API subproject only maintains the tests and reviews the reports. It does not watch the producers or run the tests for them.
+The validation is covered by the CRD schema and the conformance tests so there is no webhook.
+
+#### Versioning and deprecation
+A well known property does not have its own version. A property is stored as a `ClusterProperty` whose name is the property name, so two versions of the same property cannot exist in a cluster at the same time and the consumers of the old version would break as soon as a producer switches to the new one.
+Here are the rules we follow instead:
+
+* A standard or core property never changes incompatibly. A change that would break the existing producers or consumers, such as a new **must** or a different value format, is added as a new property with a new name. The producers publish the old and the new properties side by side and each consumer reads the one it understands, so there is no version skew to handle between them.
+* A property is deprecated by a PR to the About API KEP which also sets its removal date in the KEP. Following the Kubernetes [deprecation policy](https://kubernetes.io/docs/reference/deprecation-policy/), the removal date is at least 1 year after the PR is merged and the producers keep publishing the property until then.
+* Deprecation is hard on the multi-cluster users so we expect it to be rare.
 
 ### Notes/Constraints/Caveats
 
