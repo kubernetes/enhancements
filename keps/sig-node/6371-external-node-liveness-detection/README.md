@@ -155,21 +155,49 @@ and the controller treats that as recovery.
 
 An external liveness detector:
 
-- Is responsible for ensuring that a failure signal persists for some interval
-  before writing Unknown. Today the node lifecycle controller fetches the node's
-  Lease live from the API server and, if it is newer than the cached one, aborts
-  and waits for the informer cache to catch up. By taking over node liveness, an
-  external writer takes responsibility for safety measures of this kind.
-- To record a node failure, sets the node's `Ready` condition to `Unknown` with
+- **MUST confirm persistent failure before writing `Unknown`:** Ensure a failure
+  signal persists for an interval before demoting. Today the node lifecycle
+  controller fetches the node's Lease live from the API server and, if it is
+  newer than the cached one, aborts and waits for the informer cache to catch
+  up. By taking over node liveness, an external writer takes responsibility for
+  safety measures of this kind.
+- **MUST follow the demotion-only write shape:** Use a Strategic Merge Patch on
+  `nodes/status` that sets only the node's `Ready` condition to `Unknown` with
   any reason other than `NodeStatusUnknown`, updates `lastTransitionTime` only
   when `Ready` transitions to `Unknown` (leaving `lastTransitionTime` unchanged
-  if `Ready` is already `Unknown`), and does not modify `lastHeartbeatTime`.
-- Treats the `Ready=True` condition as an indication that the kubelet is
-  recovering and is careful not to interfere with the core controllers' handling
-  of that condition. To avoid flapping, it does not overwrite a Ready condition
-  that is newer than its own last write.
+  if `Ready` is already `Unknown`), and leaves `lastHeartbeatTime` and pressure
+  conditions (`MemoryPressure`, `DiskPressure`, `PIDPressure`) untouched. Never
+  write `Ready=True`; the kubelet remains authoritative for recovery.
+- **MUST guard against races and stale writes:** Skip nodes that have no `Ready`
+  condition yet (owned by `--node-startup-grace-period`) or are already
+  `Ready=Unknown`. Snapshot observed `Ready` timestamps at failure onset so a
+  newer kubelet `Ready` update resets confirmation instead of being overwritten,
+  and include `metadata.uid` and `metadata.resourceVersion` preconditions on
+  every `nodes/status` patch so concurrent kubelet recovery or node recreation
+  aborts (`409 Conflict` / `422 Invalid`) rather than retrying unconditionally.
+- **SHOULD guard against informer cache lag:** Perform a live `Nodes().Get`
+  before demoting to verify current `Ready` state and obtain a fresh
+  `resourceVersion`. Detectors driven by a `Node` informer cache should use
+  `k8s.io/client-go/util/consistency` (`ConsistencyStore`) to wait for watch
+  catch-up after writes or observed watch lag.
+- **SHOULD enforce operational and blast-radius bounds:** Because the node
+  lifecycle controller's zone-disruption threshold (`55%`) throttles
+  taint-based pod eviction rather than `MarkPodsNotReady`, detectors should
+  enforce startup/failover warm-up, monotonic-clock pause detection with an
+  upper bound on consecutive pause resets, multi-pass confirmation, per-pass
+  demotion caps and mass-failure deferral (with a bounded deferral timeout),
+  exponential backoff for recovery and write retries, and
+  `leaderelection.LeaderElector.WriteGate` (KEP-6361) when leader election is
+  enabled.
+- **SHOULD respect graceful node shutdown:** Avoid overwriting an active
+  graceful-shutdown `Ready=False` condition (`KubeletNotReady` while the node is
+  shutting down) with `Ready=Unknown` while the kubelet is draining pods,
+  bounded by a grace duration so a wedged shutdown does not exempt a node
+  indefinitely.
 
 Note that external writers must be granted write permission on `nodes/status`.
+The SIG Node reference implementation is maintained at
+[`kubernetes-sigs/in-memory-node-liveness-detector`](https://github.com/kubernetes-sigs/in-memory-node-liveness-detector).
 
 ### Kubelet: `enableNodeLease`
 
@@ -230,8 +258,10 @@ All changes are in `pkg/controller/nodelifecycle/node_lifecycle_controller.go`.
   within a single monitor period).
 - **Timeouts:** In `external` mode, skip the block that marks a node
   Unknown when its `probeTimestamp` is older than the grace period. Keep running
-  it for nodes that have no Ready condition at all, so the startup grace period
-  still works.
+  it only for nodes that have never reported a Ready condition (latched per node
+  once any Ready condition is observed), so the startup grace period still works
+  without falsely timing out an already-running node if `Ready` is later
+  omitted.
 - **Update `monitorNodeHealth`:** Today, `monitorNodeHealth` records a
   `NodeNotReady` event and calls `MarkPodsNotReady` when Ready goes from `True`
   to anything else during a pass (and queues `nodesToRetry` on the same check if
@@ -264,9 +294,10 @@ is true.
 
 - On the kube-controller-manager, `--node-liveness-source=external` is
   rejected at flag validation when the gate is disabled.
-- On the kubelet, `enableNodeLease: false` fails strict validation of
-  `KubeletConfiguration` when the gate is disabled. Under lenient decoding the
-  field is ignored, a warning is logged, and the kubelet keeps heartbeating.
+- On the kubelet, `enableNodeLease: false` fails `KubeletConfiguration`
+  validation at startup when the gate is disabled (kubelets older than 1.39 that
+  do not recognize the field fall back to lenient decoding, log a warning, and
+  keep heartbeating).
 
 Enabling the feature gate does not by itself change any behavior. The cluster
 administrator must still opt in to each setting explicitly, and each component
@@ -275,7 +306,9 @@ only needs the gate enabled if that component's setting is used.
 ### Metrics
 
 A new gauge, `node_collector_liveness_source{source="kubelet"|"external"}`, is
-set to 1 for the configured source.
+set to `1` for the configured source and `0` for the other known source, and is
+recorded at `kube-controller-manager` startup before leader election so both
+active and standby replicas export it during rollout verification.
 
 ### Test Plan
 
@@ -336,7 +369,8 @@ None for alpha.
   default.
 - `node_collector_liveness_source` metric implemented.
 - Unit and integration tests above.
-- An example external implementation is available in open source.
+- An example external implementation is available in open source
+  ([`kubernetes-sigs/in-memory-node-liveness-detector`](https://github.com/kubernetes-sigs/in-memory-node-liveness-detector)).
 
 #### Beta
 
@@ -491,6 +525,11 @@ To be completed for beta.
 - 2026-09-15: KEP opened, targeting alpha in v1.38.
 - 2026-11-04: Retargeted alpha to v1.39 and clarified external-mode controller
   behavior and detector contract.
+- 2026-12-18: Refined the external detector contract (`MUST`/`SHOULD`
+  preconditions, cache-consistency, operational bounds, and graceful shutdown
+  guidance), linked `kubernetes-sigs/in-memory-node-liveness-detector`, and
+  aligned controller timeout, metric, and kubelet validation details with the
+  v1.39 PRs.
 
 ## Drawbacks
 
