@@ -707,6 +707,14 @@ counted with that parent's tree and not a second time. This can delay a group
 and cannot break the limit. When no group of the namespace has a peer limit,
 the plugin skips this work.
 
+For step 2 the plugin counts the selected groups per domain once for each
+selector and key among those limits, and answers every H from that count.
+Groups of one workload usually carry the same limit, so one evaluation is
+linear in the groups of the namespace. It still grows with their square when
+many groups have limits above 1 with different selectors that all select G.
+A namespace with a cycle of parents, which the API does not reject, is
+evaluated by listing the selected groups for each limit.
+
 Median scheduling time on base `1713caffe1c`, six runs per workload, with
 opportunistic batching disabled:
 
@@ -863,7 +871,9 @@ placements. For the pod limit: the per-node filter result with scheduled and ass
 pods, `AddPod` and `RemovePod` on a cloned state, and that its pods are not signed. For the peer limit:
 selected and unselected groups, a selected group without a constraint of its
 own, limits above 1 from both sides, composite groups, and groups on one
-branch. An entry the scheduler cannot enforce on the group, on its parent and
+branch. The domains a limit above 1 blocks, compared on random trees of
+groups with a listing of the selected groups for each limit, with selected
+ancestors and cycles of parents. An entry the scheduler cannot enforce on the group, on its parent and
 two levels up, and on a group that is not above it. An unobserved pod group
 under two parents, and how it stops counting. Pod group preemption with a pod
 limit. A `Workload` update that lists its templates in another order with a
@@ -975,7 +985,8 @@ scheduled in it.
 - Metrics and an unschedulable message that names the key and the full
   domains.
 - Evaluation of peer limits above 1 no longer grows with the square of the
-  groups in a namespace.
+  groups in a namespace when those limits have different selectors that
+  select the same group. With one selector it is linear in alpha.
 - Decision on recording the parent of a `PodGroup` on its pods, so that a
   group deleted while no scheduler ran counts only under its own parent.
 - e2e tests.
@@ -987,15 +998,18 @@ scheduled in it.
 
 ### Upgrade / Downgrade Strategy
 
-Upgrade: enable the gate on kube-apiserver and kube-scheduler once every
-kube-scheduler runs v1.39 or later. The order between the two components does
-not matter. While the gate is off in a scheduler, stored limits are not
-enforced by it.
+Upgrade: once every kube-scheduler runs v1.39 or later, enable the gate on
+kube-scheduler first and on kube-apiserver after it. In the other order
+kube-apiserver accepts limits that no scheduler enforces yet. A scheduler
+with the gate off does not enforce stored limits.
 
-Downgrade: disabling the gate keeps stored values, and the scheduler stops
-enforcing them, so new children may share domains. `topologySpread` is dropped
-from new objects. A v1.38 kube-scheduler ignores the field, so no objects
-have to be removed before a scheduler downgrade.
+Downgrade: disable the gate on kube-apiserver first. It keeps stored values
+and drops `topologySpread` from new objects. Then disable it on
+kube-scheduler, which stops enforcing the stored limits, so new children may
+share domains. A v1.38 kube-scheduler ignores the field, so no objects have
+to be removed before a scheduler downgrade to v1.38. After a downgrade to a
+later version that does not know a stored `type`, groups with such an entry
+stay pending, see [Version Skew Strategy](#version-skew-strategy).
 
 Controllers keep their own exclusive mechanism until the whole control plane
 enforces the constraint.
@@ -1010,8 +1024,8 @@ constraints in `topology` the same way.
 For alpha:
 
 - The feature documentation says to enable the gate on kube-apiserver after
-  every kube-scheduler runs v1.39 or later, so that a limit the API accepts
-  is enforced.
+  every kube-scheduler runs v1.39 or later with the gate enabled, so that a
+  limit the API accepts is enforced.
 - A kube-apiserver with the gate disabled drops `topologySpread` on create, so in
   an HA control plane with mixed gate settings, new limits only appear through
   an API server that has the gate enabled.
@@ -1047,6 +1061,9 @@ Also requires the `TopologyAwareWorkloadScheduling` gate. A child limit needs th
 `CompositePodGroup` gate as well. Pod and peer limits on a `PodGroup` work
 without it.
 
+Enable the gate on kube-scheduler before kube-apiserver, and disable it in the
+reverse order, see [Version Skew Strategy](#version-skew-strategy).
+
 ###### Does enabling the feature change any default behavior?
 
 No. Only objects that set `topologySpread`, and the groups a peer limit selects,
@@ -1075,10 +1092,11 @@ entry with the gate off.
 A bug that drops every domain leaves new children Pending. Running workloads
 are not affected.
 
-If the gate is enabled on kube-apiserver while a v1.38 kube-scheduler is still
-running, that scheduler does not enforce the limits of new workloads. Already
-running pods are not moved. Enable the gate after every scheduler runs v1.39
-or later (see [Upgrade / Downgrade Strategy](#upgrade--downgrade-strategy)).
+If the gate is enabled on kube-apiserver while a v1.38 kube-scheduler, or a
+kube-scheduler with the gate disabled, is still running, that scheduler does
+not enforce the limits of new workloads. Already running pods are not moved.
+Enable the gate on kube-apiserver last (see
+[Version Skew Strategy](#version-skew-strategy)).
 
 ###### What specific metrics should inform a rollback?
 
@@ -1165,12 +1183,18 @@ because each child is evaluated as a whole group against several domains. See
 
 No. Occupancy is computed from state the scheduler cache already holds. With
 the gate on, placement generation for a group lists the groups of its
-namespace to find peer limits, which is linear in their number. The exception
-is a namespace where other groups have a peer limit above 1 that selects the
-group. Each of them lists the groups it selects, so one evaluation grows with
-the square of the number of groups. In the prototype it takes 3.5 ms with
-100 such groups, 85 ms with 500 and 1.5 s with 2,000. A limit of 1 stays
-linear, at 5.8 ms with 2,000 groups.
+namespace to find peer limits, which is linear in their number. When other
+groups have a peer limit above 1 that selects the group, the groups they
+select are counted once per selector and topology key. The numbers below are
+from the `BenchmarkGetPeerConstraints` unit benchmark of the prototype, which
+evaluates the peer limits for one group in a namespace where every group has
+a peer limit on the rack key. With a limit of 2 and one selector for all
+groups, one evaluation takes 0.3 ms with 100 groups, 1.6 ms with 500 and
+6.2 ms with 2,000. The exception is a namespace where each of those limits
+has a selector of its own that selects every group. One evaluation then grows
+with the square of the number of groups: 3.2 ms with 100, 75 ms with 500 and
+1.2 s with 2,000. With a limit of 1 on every group it stays linear, at 4.5 ms
+with 2,000 groups.
 
 ###### Can enabling / using this feature result in resource exhaustion of some node resources (PIDs, sockets, inodes, etc.)?
 
@@ -1238,7 +1262,8 @@ check the number of sibling pods per parent.
 - 2026-12-17: list renamed to `topologySpread` and made atomic with entries
   unique by `type`, after review feedback. Feature gate renamed to
   `PodGroupTopologySpread`. Pods of a group with a pod limit are no longer
-  signed for opportunistic batching.
+  signed for opportunistic batching. Groups selected by peer limits above 1
+  are counted once per selector.
 
 [kubernetes/kubernetes#142690]: https://github.com/kubernetes/kubernetes/issues/142690
 
