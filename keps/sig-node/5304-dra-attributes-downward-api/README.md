@@ -230,19 +230,21 @@ path; when unset, the feature is fully disabled — no CDI specs or metadata fil
 files are always written under the kubelet device plugin directory for that driver
 (`{kubeletDir}/plugins/{driverName}/dra-device-metadata/...`).
 
-When enabled, the framework **always generates a CDI spec** (bind-mount) for every claim the driver
-prepares, ensuring the container mount point exists regardless of when the metadata content arrives.
+When enabled, the framework **always generates a CDI spec** (bind-mount) for every request that has
+at least one prepared device, so the container mount point exists regardless of when the metadata
+content arrives.
 The metadata file itself is provided in one of two ways:
 
 **Immediate metadata** (e.g. GPU drivers): `PrepareResourceClaims` returns with `Device.Metadata`
 populated. The framework writes the metadata file immediately alongside the CDI spec.
 
-**Deferred metadata** (e.g. network drivers like DRANet): `PrepareResourceClaims` returns without
-`Device.Metadata` (or with an empty result) because device details are not yet available — network
-configuration (IP addresses, interface names, MAC addresses) only becomes known after CNI runs during
-`RunPodSandbox`. The CDI mount is still done at prepare time with empty metadata. The driver writes
-the file via `MetadataUpdater.UpdateRequestMetadata()` from its NRI `RunPodSandbox` hook, before the
-pod starts. See [Metadata Lifecycle](#metadata-lifecycle) for the full sequence.
+**Deferred metadata** (e.g. network drivers like DRANet): `PrepareResourceClaims` returns the devices
+without `Device.Metadata` because device details are not yet available: network configuration (IP
+addresses, interface names, MAC addresses) only becomes known after CNI runs during `RunPodSandbox`.
+At prepare time the framework still writes the CDI spec and an initial metadata file that lists the
+devices without attributes or network data. The driver updates the file via
+`Helper.UpdateRequestMetadata()` from its NRI `RunPodSandbox` hook, before the pod starts. See
+[Metadata Lifecycle](#metadata-lifecycle) for the full sequence.
 
 In both cases the framework:
 1. Generates CDI specs that bind-mount the driver's metadata file into containers at a well-known container path
@@ -529,11 +531,12 @@ The framework removes metadata files for the unprepared claims during cleanup
 
 #### API Changes
 
-**Command-line flag**: A boolean flag (e.g. `--enable-device-metadata`) is the only way to enable the feature. When the flag is enabled, the CDI mounts are done; if the driver does not provide enough data at prepare time, the mounted file will be empty, and the driver can use `MetadataUpdater` to write it later before the pod starts. When unset, the feature is off. Host path is always the kubelet device plugin directory (see [Directory structure on host](#directory-structure-on-host-per-driver-plugin-directory)); no Start() option.
+**Command-line flag**: A boolean flag (e.g. `--enable-device-metadata`) is the only way to enable the feature. When the flag is enabled, the CDI mounts are done; if the driver does not provide attributes or network data at prepare time, the mounted file lists only the devices, and the driver can call `Helper.UpdateRequestMetadata()` to add them before the pod starts. When unset, the feature is off. Host path is always the kubelet device plugin directory (see [Directory structure on host](#directory-structure-on-host-per-driver-plugin-directory)); no Start() option.
 
 **Device.Metadata field in PrepareResult**: Drivers that have metadata available at prepare time
 populate this field. The framework writes the metadata file immediately. Drivers that do not have
-metadata yet (e.g. network drivers) leave this field nil and write later via `MetadataUpdater`.
+metadata yet (e.g. network drivers) leave this field nil and add it later via
+`Helper.UpdateRequestMetadata()`.
 
 ```go
 // Device provides the CDI device IDs for one request in a ResourceClaim.
@@ -548,8 +551,7 @@ type Device struct {
     // Metadata contains device attributes to expose to workloads.
     // When set, the framework writes this to a JSON file mounted into containers
     // immediately after PrepareResourceClaims returns.
-    // When nil, the CDI mount is still done (when feature is enabled) but the metadata field will be empty
-    // the driver writes it via MetadataUpdater.UpdateRequestMetadata() before the pod starts.
+    // When nil, the file lists the device without metadata until Helper.UpdateRequestMetadata adds it.
     Metadata *DeviceMetadata
 }
 
@@ -573,12 +575,12 @@ When the flag is set, drivers provide metadata in one of two ways:
 - **At prepare time**: Driver populates `Device.Metadata` in `PrepareResult`. Framework writes the
   metadata file immediately. Suitable for drivers that have all device information available during
   `PrepareResourceClaims` (e.g. GPU drivers).
-- **After prepare time**: Driver returns without `Device.Metadata`. The CDI mount is done but the
-  metadata field is empty. Driver writes it via `MetadataUpdater.UpdateRequestMetadata()` before the pod
-  starts (e.g. from an NRI hook after CNI). Suitable for network drivers like DRANet where device
-  details only become available after CNI runs.
+- **After prepare time**: Driver returns the devices without `Device.Metadata`. The CDI mount is done
+  and the file lists the devices without attributes or network data. Driver adds them via
+  `Helper.UpdateRequestMetadata()` before the pod starts (e.g. from an NRI hook after CNI). Suitable
+  for network drivers like DRANet where device details only become available after CNI runs.
 
-**Key benefits**: CDI spec always generated when flag is set (mount point exists); driver can provide metadata immediately or via MetadataUpdater; framework handles file writing, CDI spec generation, and cleanup.
+**Key benefits**: CDI spec generated for every request with a prepared device when flag is set (mount point exists); driver can provide metadata immediately or via `Helper.UpdateRequestMetadata()`; framework handles file writing, CDI spec generation, and cleanup.
 
 For network DRA drivers that write metadata in two phases (initial attributes during
 `PrepareResourceClaims`, then network info via NRI after CNI), see the
@@ -586,7 +588,7 @@ For network DRA drivers that write metadata in two phases (initial attributes du
 
 ### Workload Discovery
 
-The presence of `{driverName}-metadata.json` indicates metadata from that driver is available for this request. Absence may mean deferred metadata not yet written (e.g. network driver writing from NRI hook). Applications enumerate `*-metadata.json` in the request directory; if required metadata is missing, error or wait as appropriate.
+The presence of `{driverName}-metadata.json` indicates metadata from that driver is available for this request. With deferred metadata, the file exists after prepare, and its devices have no attributes or network data until the driver updates it. If the file is missing, the driver has not enabled the feature or did not prepare a device for this request. Applications enumerate `*-metadata.json` in the request directory; if required metadata is missing, error or wait as appropriate.
 
 ### Schema version handling
 
@@ -690,16 +692,20 @@ disk is `v1alpha1` today or `v1beta1` tomorrow, the scheme converts automaticall
 returns with `Device.Metadata` populated. The file remains unchanged for the lifetime of the prepared
 claim. `metadata.generation` is set to `1`.
 
-**Deferred metadata (e.g. network drivers)**: Network DRA drivers like DRANet return an empty
-`PrepareResult` from `PrepareResourceClaims` — no devices, no metadata — because the actual
-device configuration (IP addresses, interface names, MAC addresses) is only available after CNI
-runs during pod sandbox creation. In this case:
+**Deferred metadata (e.g. network drivers)**: Network DRA drivers like DRANet only know the
+device configuration (IP addresses, interface names, MAC addresses) after CNI runs during pod
+sandbox creation. In this case:
 
-1. During `PrepareResourceClaims`, the framework generates the CDI spec (to set up the bind-mount
-   target), but does **not** write a metadata file (there is nothing to write yet).
+1. `PrepareResourceClaims` returns the prepared devices without `Device.Metadata`. The framework
+   writes the CDI spec and an initial metadata file (`generation=1`) that lists the devices
+   without attributes or network data.
 2. During the NRI `RunPodSandbox` hook (after CNI), the driver calls
-   `MetadataUpdater.UpdateRequestMetadata()` to write the metadata file for the first time
-   (`generation=1`).
+   `Helper.UpdateRequestMetadata()`, which rewrites the file with the network data
+   (`generation=2`).
+
+If `PrepareResourceClaims` returns no devices for a request, the framework writes neither a
+metadata file nor a metadata CDI device for that request, and a later update for that request
+fails.
 
 ```
 ┌─────────┐    ┌──────────────────┐    ┌────────────┐    ┌─────┐
@@ -709,11 +715,11 @@ runs during pod sandbox creation. In this case:
      │                  │                     │             │
      │ PrepareResources │                     │             │
      │─────────────────>│                     │             │
-     │                  │ (return empty       │             │
-     │                  │  result; framework  │             │
-     │                  │  creates CDI spec   │             │
-     │                  │  but no metadata    │             │
-     │                  │  file yet)          │             │
+     │                  │ (return devices     │             │
+     │                  │  without metadata;  │             │
+     │                  │  framework writes   │             │
+     │                  │  CDI spec and       │             │
+     │                  │  generation=1 file) │             │
      │<─────────────────│                     │             │
      │                  │                     │             │
      │ RunPodSandbox()  │                     │             │
@@ -724,9 +730,9 @@ runs during pod sandbox creation. In this case:
      │                  │                     │<────────────│
      │                  │ NRI RunPodSandbox() │             │
      │                  │<────────────────────│             │
-     │                  │ (write metadata     │             │
+     │                  │ (update metadata    │             │
      │                  │  with IPs, iface,   │             │
-     │                  │  generation=1)      │             │
+     │                  │  generation=2)      │             │
      │                  │────────────────────>│             │
      │<───────────────────────────────────────│             │
      │                  │                     │             │
@@ -734,39 +740,36 @@ runs during pod sandbox creation. In this case:
      │─────────────────────────────────────-->│             │
 ```
 
-The `metadata.generation` field is incremented each time the metadata is updated. For the deferred
-case, the first write during the NRI hook sets `generation=1`. Subsequent updates (if any) increment
-it further.
+The `metadata.generation` field is `1` when the framework writes the file after
+`PrepareResourceClaims` returns, and each update increments it.
 
-**Framework support for updates**: The framework provides a `MetadataUpdater` that drivers can use
-during NRI hooks to update metadata for already-prepared claims:
+**Framework support for updates**: `kubeletplugin.Helper` has an `UpdateRequestMetadata` method that
+drivers can call during NRI hooks to update metadata for already-prepared claims:
 
 ```go
-// MetadataUpdater allows drivers to update metadata after initial preparation.
-// Used by network DRA drivers during NRI hooks when network info becomes available.
-type MetadataUpdater interface {
-    // UpdateRequestMetadata updates the metadata for a specific request.
-    // The framework validates that this request's devices belong to the calling driver
-    // (based on what was returned in PrepareResourceClaims).
-    // The generation number is automatically incremented.
-    UpdateRequestMetadata(
-        ctx context.Context,
-        claimNamespace, claimName string,
-        requestName string,
-        devices []Device,
-    ) error
-}
+// UpdateRequestMetadata overwrites the metadata file for a specific
+// request in a prepared claim, incrementing the metadata generation number.
+// ...
+// The devices slice should match the original PrepareResult for this request,
+// now with their Metadata field populated.
+func (d *Helper) UpdateRequestMetadata(
+    ctx context.Context,
+    claimNamespace, claimName string,
+    claimUID types.UID,
+    requestName string,
+    devices []Device,
+) error
 ```
 
-The `kubeletplugin.Helper` implements `MetadataUpdater` since it already owns the metadata writer,
-CDI cache, and device state. The expected deployment model is **same-process**: the driver binary
-hosts both the kubelet plugin and the NRI plugin, and passes the `Helper` directly to the NRI
-plugin at construction time:
+The method is on the `Helper` because the `Helper` owns the metadata writer. The package does not
+define an interface for it, so the `metadataUpdater` field in the example below has a type that the
+driver defines. The expected deployment model is **same-process**: the driver binary hosts both the
+kubelet plugin and the NRI plugin, and passes the `Helper` directly to the NRI plugin at
+construction time:
 
 ```go
 func NewDriver(ctx context.Context, config *Config) (*driver, error) {
     helper, err := kubeletplugin.Start(ctx, plugin, opts...)
-    // helper implements MetadataUpdater
 
     // NRI plugin receives helper as a direct Go reference (same process)
     nriPlugin, err := nri.StartPlugin(ctx, &nriHandler{
@@ -777,10 +780,10 @@ func NewDriver(ctx context.Context, config *Config) (*driver, error) {
 ```
 
 This design ensures:
-- Drivers can only update metadata for requests they prepared (framework validates ownership)
+- An update fails unless the framework wrote a metadata file for that request at prepare time
 - Per-driver files (`{driverName}-metadata.json`) mean no cross-driver conflicts
 - Each driver's metadata file is independent
-- No IPC or service discovery is needed — the NRI plugin receives the `MetadataUpdater` at creation time
+- No IPC or service discovery is needed: the NRI plugin receives the `Helper` at creation time
 
 Since the NRI `RunPodSandbox` hook runs after CNI but before containers start, the updated
 `{driverName}-metadata.json` (with network info) is guaranteed to be present by the time the application reads it.
@@ -885,7 +888,7 @@ No Kubernetes feature gate. The framework provides a boolean flag (e.g. `--enabl
 #### Beta
 
 - At least one real DRA driver and one consumer (e.g., KubeVirt) validated the feature
-- MetadataUpdater API validated with network DRA drivers (NRI hook flow)
+- `Helper.UpdateRequestMetadata` validated with network DRA drivers (NRI hook flow)
 - Production-ready error handling and edge cases
 - Performance benchmarks show < 10ms added latency to PrepareResourceClaims
 - Metrics for observability (errors, latency, writes, active files)
@@ -940,7 +943,7 @@ Integration tests will cover:
 - **Attribute types**: Test string, bool, int, version attributes are correctly written
 - **Generation number**: Verify generation increments on metadata updates
 - **Cleanup**: Verify files are removed after unprepare
-- **Enable/disable**: Verify feature off when flag unset; no files when `Device.Metadata` is nil
+- **Enable/disable**: Verify no files when the flag is unset and a file without attributes when `Device.Metadata` is nil
 
 Tests will be added to `test/integration/dra/`.
 
@@ -974,7 +977,7 @@ Tests will be added to `test/e2e/dra/dra.go`.
 
 - [ ] At least one real DRA driver (e.g., dra-example-driver, GPU driver) has adopted the feature
 - [ ] At least one consumer (e.g., KubeVirt) has validated the feature in a test environment
-- [ ] MetadataUpdater API validated with network DRA drivers (NRI hook flow)
+- [ ] `Helper.UpdateRequestMetadata` validated with network DRA drivers (NRI hook flow)
 - [ ] Performance benchmarks show < 10ms added latency to PrepareResourceClaims
 - [ ] Metrics exposed for observability:
   - `dra_metadata_feature_enabled`
@@ -1056,7 +1059,7 @@ Restores full functionality for new pods; no data migration or special handling.
 ###### Are there any tests for feature enablement/disablement?
 
 Yes
-- unit tests (no files when feature off or `Device.Metadata` nil)
+- unit tests (no files when the feature is off, and a file without attributes when `Device.Metadata` is nil)
 - integration tests (flag toggle)
 - E2E (files present when on, absent when off)
 
@@ -1306,7 +1309,7 @@ It does not make API server calls during metadata file creation or mounting.
   - Diagnostics: Workload logs showing JSON parse errors. Inspect the file directly on the node.
   - Testing: Unit tests validate JSON generation. E2E tests verify content structure.
 
-- **MetadataUpdater called for wrong claim (network drivers)**
+- **`UpdateRequestMetadata` called for wrong claim (network drivers)**
   - Detection: Framework returns error; metadata not updated.
   - Mitigations: Fix the driver's NRI hook implementation to pass correct claim/request identifiers.
   - Diagnostics: Driver logs showing `"UpdateRequestMetadata failed: claim not found"` or similar.
