@@ -360,6 +360,7 @@ If e2e tests are not necessary or useful, explain why.
 - Addition of e2e tests for the controllers with feature gate enabled
 
 #### GA
+- `AtomicFIFO` graduates to GA and is locked to enabled in v1.39
 - Analysis of onboarded controllers and addition of others that may have the same staleness issues
 - Addition of additional E2E tests and stress tests to ensure edge cases are fully tested
 - Implementation of circuit breaking to prevent disruptive behavior during staleness
@@ -505,8 +506,8 @@ well as the [existing list] of feature gates.
 [existing list]: https://kubernetes.io/docs/reference/command-line-tools-reference/feature-gates/
 -->
 
-- [x] Feature gate for stale controller mitigation 
-  - Feature gate name: StaleControllerConsistency
+- [x] Feature gates for stale controller mitigation, one per controller
+  - Feature gate names: StaleControllerConsistencyDaemonSet, StaleControllerConsistencyHPA, StaleControllerConsistencyJob, StaleControllerConsistencyReplicaSet, StaleControllerConsistencyStatefulSet
   - Components depending on the feature gate: KCM Controllers that are determined to be high scale
 - [x] Feature gate for stale controller monitoring
   - Feature gate name: MonitorInformerStaleness
