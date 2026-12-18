@@ -98,7 +98,6 @@ tags, and then generate with `hack/update-toc.sh`.
     - [Holding capacity for the preemptor](#holding-capacity-for-the-preemptor)
     - [Interaction with the preemption simulation](#interaction-with-the-preemption-simulation)
     - [Deferring further preemption](#deferring-further-preemption)
-    - [Why simulated allocations and victim claims rather than devices](#why-simulated-allocations-and-victim-claims-rather-than-devices)
   - [Deferred: workload-aware preemption](#deferred-workload-aware-preemption)
   - [Test Plan](#test-plan)
       - [Prerequisite testing updates](#prerequisite-testing-updates)
@@ -179,10 +178,11 @@ preemptor has been promised capacity that it does not yet hold. This KEP therefo
 how the scheduler records and holds that capacity, so that a preemptor is not made to preempt
 repeatedly and its promised resources are not taken by other pods while being reclaimed.
 
-Most of this is contained in the `dynamicresources` plugin. The one exception is a new optional
-scheduler framework extension point, `NominationExtensions`, which notifies plugins when a
-preemption candidate is selected or cleared and lets a plugin report whether resources freed by an
-earlier preemption are still being reclaimed.
+Most of this is contained in the `dynamicresources` plugin. The exception is two optional, internal
+scheduler framework extension points: `NominationExtensions`, which notifies plugins when a pod's
+nomination is added, replaced, or removed, and `VictimExtensions`, which tracks preempted victims
+whose resources are reclaimed asynchronously and lets a plugin report whether a pod is eligible to
+preempt again.
 
 ## Motivation
 Acquisition and allocation of specialized hardware (e.g., GPUs and TPUs) is a primary operational concern for
@@ -213,8 +213,8 @@ requires implementing the `AddPod` and `RemovePod` methods. These functions are 
 `DefaultPreemption` plugin to incrementally simulate the removal or recovery (reprieval) of candidate victim
 pods during the preemption planning loop, as well as by the scheduling framework when accounting for
 nominated pods on a node (`RunFilterPluginsWithNominatedPods`).
-Implementing these functions requires updating the internal `stateData` structure in the `dynamicresources`
-plugin to track state transitions and maintain local capacity maps transactionally throughout the preemption
+Implementing these functions keeps shared snapshot data in `stateData` and stores per-simulation
+changes in a separate `CycleState` entry cloned for each candidate node throughout the preemption
 simulation.
 The scheduler must correctly handle several advanced DRA features during this simulation, or explicitly
 bypass preemption if those features are in use.
@@ -224,21 +224,28 @@ Features that we will support but require careful implementation:
   may require preempting multiple lower-priority pods that collectively occupy fractional partitions
   (represented as counters) on the same physical device, so that the raw capacity can be consolidated
   and re-partitioned.
-* **Consumable Capacity**: We might need to free up just a subset of the capacity on a device to satisfy
-  the request of a higher-priority pod. We need to make sure the remaining capacity on a device is correctly
-  tracked during preemption simulations, and that we don't overcommit.
 * **Device Binding Conditions**: A lower-priority pod may be blocked in `PreBind` waiting for device
   binding conditions to be satisfied while already holding an in-flight or allocated ResourceClaim.
   Because the pod has already been assumed in `Reserve`, its allocation is tracked in `draManager`
-  (and must be released by `RemovePod` during preemption simulation), and the scheduler's preemption
-  executor already cancels the `PreBind` context when the pod is preempted so the claim can be deallocated.
+  (and must be released by `RemovePod` during preemption simulation). When the scheduler's preemption
+  executor cancels the `PreBind` context, `dynamicresources` also deallocates the claim in `Unreserve`
+  (with a `PostFilter` fallback), because the resourceclaim controller does not deallocate a claim
+  after `Unreserve` removes its last `ReservedFor` entry.
 
-Features/scenarios that we will not support:
+Features/scenarios that we will not support in Alpha:
+* **Unowned and shared `ResourceClaim`s**: Both victims and preemptors must use pod-owned claims
+  (such as claims generated from a `ResourceClaimTemplate`), and victim claims must have no
+  other reserving consumer.
+* **Consumable Capacity (`DRAConsumableCapacity`) and Shared Consumable Capacity
+  (`DRASharedConsumableCapacity`)**: Not supported in Alpha. Higher-priority pods cannot preempt
+  lower-priority pods to reclaim shared device allocations or consumed capacity/counters (they
+  remain Pending), and shared allocations are not held for nominated pods.
 * **ResourceClaims that span multiple nodes, and network-attached devices**: Every DRA device has an
   associated node selector (`nodeName`, `nodeSelector`, or `allNodes`), either set directly on the
   device or inherited from the `ResourceSlice` in which the device is defined. The `dynamicresources`
-  plugin will only simulate the release of claims whose allocated devices all use the explicit
-  `nodeName` selector (`Spec.NodeName != nil`). Claims using `nodeSelector` or `allNodes` are ignored
+  plugin will only simulate the release of claims whose non-admin allocated devices all use an explicit
+  `nodeName` selector (slice-level `spec.nodeName` or device-level `nodeName` under
+  `PerDeviceNodeSelection`). Claims using `nodeSelector` or `allNodes` are ignored
   during preemption simulation. Separately, preemption enumerates candidate victims from the pods on
   the node being evaluated, so a device held by a pod on a different node is never offered as
   something that could be freed.
@@ -255,29 +262,33 @@ Features/scenarios that we will not support:
 Simulating the removal of victims is not the whole problem. The devices freed by a preemption do not
 become allocatable when the victim pods are deleted, but later, when the resourceclaim controller
 deallocates their ResourceClaims. During that interval the scheduler can preempt further pods
-unnecessarily, and the freed devices can be taken by an unrelated pod. When a preemption candidate is
-selected, `dynamicresources` records in memory the simulated `AllocationResult`s computed for the preemptor
-together with the victim `ResourceClaim`s being released. It uses the simulated `AllocationResult`s
-in `AddPod` to hold the exact capacity the preemptor needs on the nominated node, and uses the victim
-`ResourceClaim`s to defer any further preemption by the same pod until those claims have been
-deallocated. This is specified in [Design Details](#design-details).
+unnecessarily, and the freed devices can be taken by an unrelated pod. When a pod is nominated,
+`dynamicresources` records in memory the simulated device allocations computed for the preemptor,
+and separately tracks the `ResourceClaim`s of preempted victims. It uses the recorded allocations
+in `AddPod` to hold the exclusively allocated devices the preemptor needs on the nominated node
+(non-admin device entries not shared across allocations via `DRAConsumableCapacity`, including
+individual partitionable devices), and uses the tracked victim `ResourceClaim`s to defer any
+further preemption on that node until those claims have been deallocated. This is specified in
+[Design Details](#design-details).
 
-Supporting this requires a small, generic addition to the scheduling framework: an optional
-`NominationExtensions` interface. Because `DefaultPreemption` evaluates candidate nodes concurrently
-using cloned `CycleState`s that are discarded when `DryRunPreemption` ends, a plugin cannot tell
-from `RemovePod` and `Filter` alone which candidate won. `NominationExtensions` notifies the plugin
-when a winning preemption candidate is selected (passing the scheduling cycle's `CycleState`, the
-winning node, and the victim pods) or when a nomination is cleared, and lets a plugin
-report in `PodEligibleToPreemptOthers` whether resources freed by an earlier preemption by that pod
-are still being reclaimed. Today `DefaultPreemption` answers that eligibility question with a
+Supporting this requires two small, generic additions to the scheduling framework: optional
+`NominationExtensions` and `VictimExtensions` interfaces. Because `DefaultPreemption` evaluates
+candidate nodes concurrently using cloned `CycleState`s that are discarded when `DryRunPreemption`
+ends, a plugin cannot tell from `RemovePod` and `Filter` alone which candidate won.
+`NominationExtensions` is driven by `PodNominator` to notify plugins when a nomination is prepared
+(while `CycleState` is still live), added or replaced, or removed, with in-memory nomination
+tracking kept stable while pod objects lag behind the API server. Independently, `VictimExtensions`
+notifies plugins when a victim's preemption is under way and lets a plugin report in
+`PodEligibleToPreemptOthers` whether resources freed by an earlier preemption are still being
+reclaimed. Today `DefaultPreemption` answers that eligibility question with a
 hard-coded heuristic: if a pod already has `nominatedNodeName` set from an earlier preemption, it
 refuses to let that same pod preempt again while any pod on its nominated node is still terminating
 (other incoming pods without `nominatedNodeName` set are still free to preempt on that node). That
 heuristic works for resources released with the pod, but not for resources that a controller
-reclaims afterwards. `NominationExtensions` makes both the nomination lifecycle and the settling
-check pluggable. For Alpha, `NominationExtensions` is provisional (and may be kept internal to the
-framework rather than exposed to external plugins) while SIG Scheduling evaluates whether DRA state
-and nominations should move into the core scheduler framework for Beta.
+reclaims afterwards. Together, `NominationExtensions` and `VictimExtensions` make both the
+nomination lifecycle and the settling check pluggable. For Alpha, both interfaces are kept internal
+to the framework (gated by `DRAPreemption`) while SIG Scheduling evaluates whether DRA state and
+nominations should move into the core scheduler framework for Beta.
 
 ### Risks and Mitigations
 
@@ -311,11 +322,18 @@ preemptor has been scheduled. The timeline referred to as t0 to t4 is defined in
 
 ### Preemption simulation
 
-During `PreFilter`, `dynamicresources` snapshots `AllocatedState` from `draManager` into `stateData` in
-`CycleState`. During `DryRunPreemption`, `DefaultPreemption` clones `CycleState` (`stateData.Clone()`) for
-each candidate node and drops it when the simulation ends. `RemovePod` and `AddPod` only read from
-`draManager` and mutate the cloned `AllocatedState` in `CycleState` (which `Filter` uses to construct a
-local allocator), so `draManager` itself never needs to be mutated or cloned.
+During `PreFilter`, `dynamicresources` snapshots `AllocatedState` and `ResourceSlice`s from
+`draManager` into `stateData` (shared across `CycleState` clones), and records per-simulation
+released claims and nominated-pod holds in a separate `CycleState` entry that `DefaultPreemption`
+clones for each candidate node during `DryRunPreemption`. `RemovePod` and `AddPod` only read from
+`draManager` and mutate the cloned simulation entry, so `draManager` itself never needs to be
+mutated or cloned. When a node has released claims or holds, `Filter` builds a node-scoped
+allocator that removes released exclusive device IDs and then applies held exclusive device IDs.
+
+On allocation failure, `Filter` returns `Unschedulable` (rather than `UnschedulableAndUnresolvable`)
+when preempting pods on the node could free node-local devices, or while victim claims are still
+settling there (so `DefaultPreemption` still checks `PodEligibleToPreempt` after victim pods are
+gone).
 
 ### Preemption settling for DRA
 
@@ -350,8 +368,8 @@ resourceclaim controller and only become allocatable at t3. Two problems follow:
   can repeat indefinitely, which would defeat the purpose of this KEP.
 
 These are two views of the same gap: the scheduler has no representation of capacity that a
-preemptor has earned by preempting but has not yet received. A single mechanism, described below,
-addresses both.
+preemptor has earned by preempting but has not yet received. Two independent mechanisms, described
+below, address them.
 
 DRA is not fundamentally special here. The same gap exists for any resource that is reclaimed by a
 controller rather than by the removal of the pod itself; DRA is simply the first case where the
@@ -359,68 +377,64 @@ interval is long enough to matter in practice.
 
 ### Claim nomination
 
-When `DefaultPreemption` selects a winning candidate for a preemptor pod, it invokes
-`NominationExtensions.AddNominatedPod` on registered plugins. Because `CycleState` only exists for a
-single scheduling cycle, `dynamicresources` records two pieces of cross-cycle state in `draManager`
-(analogous to `PodNominator` in the scheduler cache):
+Because `CycleState` only exists for a single scheduling cycle, `dynamicresources` records two
+independent pieces of cross-cycle state in `draManager` (shared across scheduler profiles, analogous
+to `PodNominator` in the scheduling queue):
 
-* **Per preemptor pod (claim nomination):** the nominated node and the simulated `AllocationResult`
-  for each of the preemptor's `ResourceClaim`s on that node;
-* **Per node (`nodeName`):** the UIDs of the victim `ResourceClaim`s on that node that the
-  simulation released and that are waiting for deallocation (`Status.Allocation != nil`). Conceptually,
-  deallocating claims are tracked at the scope of each claim's `Status.Allocation.NodeSelector`; in
-  Alpha, where only node-local devices are supported, this is always a single `nodeName`.
+* **Per preemptor pod (claim nomination):** the nominated node and the simulated
+  `DeviceAllocationResult` for each of the preemptor's unallocated user `ResourceClaim`s on that node;
+* **Per node (`nodeName`):** the allocated, pod-owned victim `ResourceClaim`s on that node from
+  preempted pods that are waiting for deallocation (`Status.Allocation != nil`), tracked
+  independently of nominations and of which pod preempted them. Conceptually, deallocating claims
+  are tracked at the scope of each claim's `Status.Allocation.NodeSelector`; in Alpha, where only
+  node-local devices are supported, this is always a single `nodeName`.
 
-When `DefaultPreemption` actuates the winning preemption candidate in `PostFilter`, it invokes
-`NominationExtensions.AddNominatedPod` with the scheduling cycle's `CycleState`, the winning
-`nodeName`, and `victims`. In `AddNominatedPod`, `dynamicresources` derives the released victim
-`ResourceClaim` UIDs from `victims` (including only claims whose every reserving pod is in `victims`
-or already terminating, not shared claims still held by a non-preempted pod) and records them for
-`nodeName` in `draManager`. It then constructs the allocated device state with `victims` removed
-(and any higher/equal-priority nominated pods on `nodeName` applied) and runs the deterministic DRA
-allocator for `nodeName` to compute and store the preemptor's simulated `AllocationResult`s in
-`draManager`. In subsequent scheduling cycles, `PreFilterExtensions.AddPod` looks up the nominated
-pod's `AllocationResult`s from `draManager` and simulates allocating them in the current cycle's
-`CycleState`. Likewise, when the preemptor pod itself is evaluated on its `nominatedNodeName` during
-regular scheduling (`evaluateNominatedNode`), `dynamicresources.Filter` first checks whether its
-nominated `AllocationResult`s in `draManager` are feasible against the current allocated device state
-and uses them directly, falling back to a full allocator search on the node only if those nominated
-`AllocationResult`s are no longer feasible.
+`PodNominator` in the scheduling queue drives the nomination lifecycle. When a failed scheduling
+cycle nominates a node, the scheduler calls `NominationExtensions.PrepareNomination` while
+`CycleState` is still live so `dynamicresources` can extract the cached simulated allocation
+without re-running the allocator, then invokes `AddNomination` or `RemoveNomination` when
+`PodNominator` commits, replaces, or clears the nomination. When the preemptor itself is retried on
+its nominated node, `Filter` simply runs the normal allocator (skipping the pod's own hold).
 
-A nomination's lifetime is bound 1-to-1 to the pod's `nominatedNodeName` in the scheduler's
-`PodNominator`. It is created by `NominationExtensions.AddNominatedPod` and discarded by
-`NominationExtensions.RemoveNominatedPod` when:
+Because `PodNominator` is updated in memory before `pod.Status.NominatedNodeName` is patched,
+the scheduler reads and preserves the in-memory nomination while pod informer objects lag behind
+(for non-`PodGroup` pods), preventing holds from flapping or being missed before status updates
+arrive.
 
-* the preemptor is scheduled and bound;
-* the preemptor is deleted;
-* the preemptor's `nominatedNodeName` is cleared or replaced by a subsequent preemption.
+A nomination's lifetime is bound 1-to-1 to the pod's in-memory nomination in the scheduler's
+`PodNominator`. It is created or replaced by `NominationExtensions.AddNomination` and discarded by
+`NominationExtensions.RemoveNomination` when:
 
-Once victim pod deletion has been actuated, the victim `ResourceClaim` UIDs recorded for `nodeName`
-remain tracked on `nodeName` in `draManager` until their `Status.Allocation` is cleared at t3, even
-if the original preemptor's nomination is later removed or replaced. No separate time-based expiry is
-needed. Once all victim claims on `nodeName` have been deallocated at t3, if the
+* the preemptor is assumed (retained through `Reserve` and `Permit`, and cleared once both succeed
+  so the plugin can compare the hold with what the pod reserved) or bound.
+* the preemptor is deleted.
+* the preemptor's nomination is cleared or replaced by a subsequent preemption.
+
+Victim `ResourceClaim`s are recorded independently via `VictimExtensions.AssumeVictim` once a
+victim's preemption is under way (delete succeeded, rejected in memory, or already terminating), so
+victims whose preemption fails are never recorded and nothing needs to be undone. Recorded victim
+claims remain tracked on `nodeName` in `draManager` until they are deallocated at t3, deleted, or
+reallocated, even if the original preemptor's nomination is later removed or replaced. No separate
+time-based expiry is needed. Once all victim claims on `nodeName` have settled, if the
 preemptor is retried and still cannot be scheduled on the nominated node (for example because a
 higher-priority pod took the freed device, or the node became unschedulable), `PodEligibleToPreempt`
 returns `true` and `DefaultPreemption` immediately re-evaluates the pod—either replacing the
 nomination with a new candidate node or clearing `nominatedNodeName`, which removes the nomination.
-Likewise, if the API call to delete a victim pod fails during preemption execution, the scheduler's
-preemption executor immediately clears the nomination (`RemoveNominatedPod`), discarding the recorded
-victim claims so preemption can be retried without waiting for a timeout.
 Before t3, while the victim claims are still allocated, waiting without a timeout matches how
 `DefaultPreemption` behaves when a victim pod is stuck terminating: if the resourceclaim controller
 is unhealthy, expiring the nomination would only cause the preemptor to evict additional victims on
 other nodes while the controller is down.
 
-Because a nomination is held only in memory, removing it when a preemptor is deleted or its
-`nominatedNodeName` is cleared or changed does not produce a `ResourceClaim` event in the API server.
-Just as the scheduler emits a synthetic `EventAssignedPodDelete` when a pod nomination is removed to
-mimic an assigned pod deletion, `RemoveNominatedPod` emits a synthetic `ResourceClaim` update event
-(mimicking deallocation of the nominated `AllocationResult`s) to the scheduling queue when the node's
-tracked victim claims already have `Status.Allocation == nil` (after t3), allowing `dynamicresources`'s
-existing `ResourceClaim` `QueueingHint` (`isSchedulableAfterClaimChange`) to wake unschedulable pods
-that were blocked by the held capacity. Before t3, while the victim claims still have
-`Status.Allocation != nil`, no synthetic event is needed because the real `ResourceClaim`
-deallocation event at t3 will wake those pods.
+Because a nomination is held only in memory, replacing or removing it when a preemptor is deleted,
+scheduled onto different devices, or has its nomination cleared or changed does not produce a
+`ResourceClaim` event in the API server. Just as the scheduling queue emits a synthetic
+`EventAssignedPodDelete` when an in-memory pod nomination ends or moves (unless assumed on its
+nominated node), `AddNomination` and `RemoveNomination` return a synthetic `ResourceClaim` update
+event (`EventResourceClaimHoldReleased`, mimicking deallocation) whenever previously held devices
+are not retained by a replacement hold or the claim's committed allocation (or pending allocation
+for an assumed pod). The queue dispatches it to lower- or equal-priority pods so `dynamicresources`'s
+existing `ResourceClaim` `QueueingHint` (`isSchedulableAfterClaimChange`) wakes pods blocked by the
+held capacity, even if other victim claims on the node are still settling.
 
 Nominations are held in memory in the `dynamicresources` plugin and are keyed by the preemptor's pod
 UID. They are not persisted; see [Risks and Mitigations](#risks-and-mitigations).
@@ -429,7 +443,8 @@ A claim nomination is distinct from, but paired with, the pod's `nominatedNodeNa
 API field recording which node the scheduler intends to place the pod on; the former is scheduler-local
 state recording which DRA capacity on that node is being held for the preemptor (alongside the
 per-node record of victim claims being deallocated on that node). A claim nomination never exists
-without a corresponding `nominatedNodeName`.
+without a corresponding in-memory nomination in `PodNominator` (persisted to
+`nominatedNodeName`).
 
 Together, the preemptor's claim nomination and the node's tracked victim claims serve two purposes:
 they hold the promised capacity for the preemptor, and they defer any further preemption by a pod
@@ -447,41 +462,25 @@ to two passes whenever nominated pods `P` with priority >= `Q` exist on that nod
 * **Pass 2 (without nominated pods):** If Pass 1 succeeds,
   `RunFilterPluginsWithNominatedPods` runs `Filter` a second time without `AddPod(P)` applied.
 
-When `AddPod` is called for a nominated preemptor `P` in Pass 1, `dynamicresources` consults `P`'s
-live nomination and performs two updates to the allocated device state in `CycleState`:
+When `AddPod` is called for a nominated preemptor `P` in Pass 1, `dynamicresources` records `P`'s
+live hold in the cloned simulation state. When building the node-scoped allocator for `Filter`,
+`dynamicresources` applies simulated victim removals first and then unions the exclusively
+allocated non-admin device IDs of active held claims (skipping claims that were deleted,
+recreated, or already have a committed or pending allocation) into `AllocatedDevices`.
 
-1. **Subtract still-allocated victim claims (t0 to t3):** For each victim `ResourceClaim` UID
-   on that node that still has `Status.Allocation != nil` in the informer cache (and has not already
-   been removed in `CycleState`), `dynamicresources` subtracts its `Status.Allocation` from the
-   allocated device state, using the same accounting helper as `RemovePod`. This prevents
-   double-counting the capacity that `P` itself is taking from its victim claims between t0 and t3:
-   in particular, between t1 and t3, the victim Pod object has already been deleted from the API
-   server and is no longer in `NodeInfo.Pods` (so `RemovePod` is not called for it), yet its
-   `ResourceClaim.Status.Allocation` remains present in the state built by `PreFilter` until t3.
-2. **Add the preemptor's simulated `AllocationResult`s (t0 to t4):** `dynamicresources` adds
-   `P`'s recorded `AllocationResult`s into the allocated device state, marking the exact devices,
-   consumable capacity shares, or partition counters selected for `P` as in use.
+Because Alpha holds only exclusively allocated device IDs, `AddPod` does not need to subtract
+still-allocated victim claims:
 
-When both Pass 1 and Pass 2 run, Pass 2 of `dynamicresources.Filter` verifies that the exact
-`AllocationResult` computed for `Q` in Pass 1 (which respected `AddPod(P)` and avoided `P`'s
-nominated devices) is also valid against the un-nominated state in Pass 2, rather than computing a
-different `AllocationResult` in Pass 2. This ensures a single `AllocationResult` is valid in both
-passes before saving it to `nodeAllocations[nodeName]`.
-
-The combination of Pass 1 (with nominated pods) and Pass 2 (without nominated pods) ensures accurate
-capacity accounting across all phases of the settling window:
-
-* **Surplus victim capacity is never treated as free unless `RemovePod` removed the victim pod or
-  t3 has passed:** If a victim claim `Claim-V` holds more capacity than `P` consumes (for example,
-  two devices `GPU-0` and `GPU-1` when `P` only needs `GPU-0`), subtracting `Claim-V` and adding
-  `P`'s `AllocationResult` in Pass 1 leaves `GPU-1` free in Pass 1, but `Claim-V` (`GPU-0` and
-  `GPU-1`) remains allocated in Pass 2 unless `RemovePod(V)` explicitly removed `V`. Thus, during
-  normal `Filter` (t0 to t3) or during a preemption simulation between t1 and t3 (when `V` is
-  already gone from `NodeInfo.Pods`), Pass 2 rejects any attempt to allocate `GPU-1` while `Claim-V`
-  is still allocated in the API server.
-* **Once `Claim-V` is deallocated at t3:** `Claim-V` drops out of the state built by `PreFilter`,
-  step 1 in `AddPod(P)` becomes a no-op, and `P` continues to hold only `GPU-0` via step 2 until t4,
-  while `GPU-1` becomes immediately allocatable in normal `Filter` (passing both Pass 1 and Pass 2).
+* **No double-counting for whole devices:** Set union on device IDs is idempotent, so unioning a
+  held device `GPU-0` while a victim's claim still holds `GPU-0` (t0 to t3) counts it once.
+* **Surplus victim capacity is never exposed prematurely:** If a victim claim `Claim-V` holds two
+  devices (`GPU-0` and `GPU-1`) when `P` only holds `GPU-0`, `Claim-V` remains allocated until
+  `RemovePod(V)` removes `V` or `Claim-V` is deallocated at t3.
+* **Once `Claim-V` is deallocated at t3:** `Claim-V` drops out of `AllocatedState`, `P` continues
+  to hold `GPU-0` until t4, and `GPU-1` becomes immediately allocatable.
+* **Pass 2 reuses Pass 1's cached allocation:** Because holds only restrict availability, any
+  allocation valid in Pass 1 is valid in Pass 2. Pass 2 therefore reuses Pass 1's cached allocation
+  directly rather than re-running the allocator, ensuring `Reserve` picks the hold-respecting choice.
 
 The capacity is held only against pods whose priority is not higher than the preemptor's. When a pod
 of higher priority evaluates the node, `RunFilterPluginsWithNominatedPods` does not call `AddPod`
@@ -503,8 +502,7 @@ while an earlier preemption on behalf of `P1` is settling:
   2. In Pass 1 of `RunFilterPluginsWithNominatedPods`, `AddPod(P1)` adds `P1`'s nominated allocation
      (`GPU-0`). `Filter(P2)` sees `GPU-0` occupied by `P1` and `GPU-1` free, and computes a
      simulated allocation of `GPU-1` for `P2`.
-  3. Pass 2 (without nominated pods) also succeeds because `RemovePod(V)` removed `Claim-V` from the
-     simulated state.
+  3. Pass 2 (without nominated pods) reuses Pass 1's cached allocation (`GPU-1`).
   Both `P1` (`GPU-0`) and `P2` (`GPU-1`) therefore select `V` as a victim, with `Claim-V` tracked on
   Node `N`, and schedule once `Claim-V` is deallocated at t3. (If `P2` instead arrives between t1
   and t3 after `V` has already been deleted from `NodeInfo.Pods`, `DefaultPreemption` sees no victim
@@ -512,95 +510,83 @@ while an earlier preemption on behalf of `P1` is settling:
   `ResourceClaim` informer event wakes `P2` and schedules it onto `GPU-1` in normal `Filter`.)
 
 * **Preempting a second victim on the same node after the first victim is deleted (t1 to t3):**
-  Suppose an 80Gi device on Node `N` is split between `V1` (`Claim-V1`, 40Gi) and `V2` (`Claim-V2`,
-  40Gi). `P1` (needing 40Gi) preempts `V1`, and by t1 `V1` has terminated and been deleted from
-  `NodeInfo.Pods` while `Claim-V1` (40Gi) is still allocated in the API server. When an
-  equal-priority pod `P2` (needing 40Gi) runs a preemption simulation on Node `N` between t1 and t3,
-  `DefaultPreemption` calls `RemovePod(V2)` (freeing `V2`'s 40Gi), but does not call `RemovePod(V1)`
-  because `V1` is no longer in `NodeInfo.Pods`. In Pass 1 of `RunFilterPluginsWithNominatedPods`,
-  `AddPod(P1)` subtracts `Claim-V1` (40Gi) before adding `P1`'s nominated 40Gi, preventing
-  `Claim-V1` and `P1` from being double-counted to 80Gi. Both Pass 1 and Pass 2 therefore see 40Gi
-  in use and 40Gi freed by `RemovePod(V2)`, allowing `P2` to preempt `V2`.
+  Suppose Node `N` has two exclusive devices, `GPU-0` held by `V1` (`Claim-V1`) and `GPU-1` held by
+  `V2` (`Claim-V2`). `P1` (needing one device) preempts `V1` and holds `GPU-0`, and by t1 `V1` has
+  terminated and been deleted from `NodeInfo.Pods` while `Claim-V1` is still allocated in the API
+  server. When an equal-priority pod `P2` (needing one device) runs a preemption simulation on Node
+  `N` between t1 and t3, `DefaultPreemption` calls `RemovePod(V2)` (freeing `GPU-1`), but does not
+  call `RemovePod(V1)` because `V1` is no longer in `NodeInfo.Pods`. In Pass 1, unioning `P1`'s hold
+  (`GPU-0`) into `{GPU-0}` is idempotent, so `P2` sees `GPU-0` in use and `GPU-1` free, allowing
+  `P2` to preempt `V2`. (For partitionable devices, if `P1` holds a different partition device name
+  from the same counter set as a still-allocated victim claim, unioning both is temporarily more
+  pessimistic until t3, never overcommitting.)
 
 #### Deferring further preemption
 
-While a nomination is live on a node and any tracked victim `ResourceClaim` on that node still has
-`Status.Allocation != nil` in the informer cache, the preemptor must not start a new preemption.
-Together with the existing terminating-pod check, which covers t0 to t1, this covers the settling
-window up to t3. Once all tracked victim claims on the nominated node have been deallocated
-(`Status.Allocation == nil`), the preemptor becomes eligible to preempt again; if its placement no
+While a nomination is live on a node and any tracked victim `ResourceClaim` on that node still
+holds its recorded committed or pending allocation in `draManager` (and is not reserved by another
+consumer), a preemptor needing claim allocation must not start a new preemption. Together with the
+existing terminating-pod check, which covers t0 to t1, this covers the settling window up to t3.
+Once all tracked victim claims on the nominated node have settled, the preemptor becomes eligible
+to preempt again; if its placement no
 longer works at that point (for example because a higher-priority pod took the freed device),
 preempting again is the correct behavior.
 
-`PodEligibleToPreemptOthers` and `prepareCandidate` belong to the `DefaultPreemption` plugin, and we
-do not want to make that plugin aware of DRA. We therefore propose a small and generic addition to
-the scheduling framework: an optional `NominationExtensions` interface that manages the nomination
-lifecycle and preemption eligibility check (provisional for Alpha while we evaluate moving DRA state
-and nominations into the core framework for Beta):
+`PodEligibleToPreemptOthers` and `prepareCandidate` belong to `DefaultPreemption` and the preemption
+executor, and we do not want to make them aware of DRA. We therefore introduce two small, internal,
+optional interfaces in `pkg/scheduler/framework` (gated by `DRAPreemption` while we evaluate moving
+DRA state and nominations into the core framework for Beta): `NominationExtensions` for the
+nomination lifecycle, and `VictimExtensions` for asynchronous victim reclamation and eligibility:
 
 ```go
-// NominationExtensions is an optional interface for plugins that manage
-// resources requiring explicit reservation for nominated pods and/or
-// asynchronous reclamation when victim pods are preempted.
 type NominationExtensions interface {
-    Plugin
-    // AddNominatedPod is called when preemption selects a winning candidate for a pod.
-    // state is the scheduling cycle's CycleState.
-    AddNominatedPod(ctx context.Context, state CycleState, pod *v1.Pod, nodeName string, victims []*v1.Pod)
-    // RemoveNominatedPod is called when a pod's nomination is cleared or superseded.
-    RemoveNominatedPod(ctx context.Context, pod *v1.Pod)
-    // PodEligibleToPreempt reports whether a pod with an existing nominatedNodeName
-    // is eligible to start a new preemption, or whether resources freed by an earlier
-    // preemption on nodeName are still being reclaimed.
-    PodEligibleToPreempt(ctx context.Context, pod *v1.Pod, nodeName string) (bool, string)
+    fwk.Plugin
+    // PrepareNomination extracts opaque nomination data for pod on nodeName while CycleState is
+    // still live (outside the scheduling queue lock), without mutating plugin state.
+    PrepareNomination(ctx context.Context, state fwk.CycleState, pod *v1.Pod, nodeName string) any
+    // AddNomination is called when PodNominator adds or replaces a nomination for pod on nodeName.
+    AddNomination(ctx context.Context, pod *v1.Pod, nodeName string, nominationData any) NominationChangeResult
+    // RemoveNomination is called when pod's nomination on nodeName ends.
+    RemoveNomination(ctx context.Context, pod *v1.Pod, nodeName string) NominationChangeResult
+}
+
+type VictimExtensions interface {
+    fwk.Plugin
+    // AssumeVictim is called once preemption of victim is under way (deleted, rejected in memory,
+    // or already terminating). Must be idempotent and safe to call concurrently.
+    AssumeVictim(ctx context.Context, victim *v1.Pod)
+    // PodEligibleToPreempt reports whether pod may start a new preemption, or whether resources
+    // freed by an earlier preemption on nominatedNodeName are still being reclaimed.
+    PodEligibleToPreempt(ctx context.Context, pod *v1.Pod, nominatedNodeName string) (bool, string)
 }
 ```
 
-The framework invokes registered plugins implementing `NominationExtensions`:
+The framework invokes registered plugins implementing these interfaces:
 
-* `AddNominatedPod` is called by `DefaultPreemption` when recording the winning preemption
-  candidate for a pod.
-* `RemoveNominatedPod` is called by the framework's `PodNominator` whenever a pod's nomination is
-  cleared or replaced.
+* `PrepareNomination` is called before `FailureHandler` nominates a pod. The framework temporarily
+  retains the returned data to pass to `AddNomination` if `PodNominator` commits the nomination, and
+  discards it otherwise.
+* `AddNomination` and `RemoveNomination` are called by the scheduling queue whenever `PodNominator`
+  adds, replaces (including re-nomination to the same node), or clears an in-memory nomination, and
+  return any synthetic `NominationEvent`s needed to wake lower- or equal-priority pods.
+* `AssumeVictim` is called by the preemption executor in both synchronous and asynchronous preemption
+  paths once victim preemption is under way.
 * `PodEligibleToPreempt` is called by `DefaultPreemption.PodEligibleToPreemptOthers` alongside its
-  existing terminating-pod check, stopping at the first plugin that reports `false` and surfacing
-  the returned reason in the pod's scheduling condition.
+  existing terminating-pod check (using the pod's in-memory nominated node), stopping at the first
+  plugin that reports `false` and surfacing the returned reason in the pod's scheduling condition.
 
-In Alpha, the `dynamicresources` plugin implements `PodEligibleToPreempt` by checking whether
-`nodeName` still has any victim `ResourceClaim` waiting for deallocation
-(`Status.Allocation != nil`)—matching `DefaultPreemption`'s existing node-scoped check for
-terminating pods on `nominatedNodeName`—while a full cross-preemptor "assumed victim" simulation
-mechanism for both pods and `ResourceClaim`s (aligned with Workload-Aware Preemption) is deferred
-to Beta.
+In Alpha, `PodEligibleToPreempt` returns `false` when the pod still needs claims allocated and any
+tracked victim `ResourceClaim` on `nominatedNodeName` is still waiting to be deallocated. This
+mirrors `DefaultPreemption`'s existing check for terminating pods; assumed victims are not treated
+as removed in later scheduling cycles or simulations.
 
 When the `resourceclaim` controller clears `Status.Allocation` on a victim claim at t3, the
 scheduler's `ResourceClaim` informer event handler invokes `SchedulingQueue.MoveAllToActiveOrBackoffQueue`,
-which calls `dynamicresources`'s `QueueingHint` (`isSchedulableAfterClaimChange`). As a secondary
-optimization, the `QueueingHint` withholds a wake-up (`QueueSkip`) for the preemptor while any other
-tracked victim claim on its nominated node still has `Status.Allocation != nil`, and returns `Queue`
-as soon as the last victim claim on that node is deallocated. This avoids pointless scheduling
-attempts while some victim claims are still settling.
-
-#### Why simulated allocations and victim claims rather than devices
-
-On preemption, `draManager` records both the **preemptor's simulated `AllocationResult`s** (per
-preemptor, to hold capacity via `AddPod`) and the **victim `ResourceClaim` UIDs** (per node, to
-track ongoing deallocation between t0 and t3), rather than nominating raw device names:
-
-* **Why simulated `AllocationResult`s rather than device names:** With **consumable capacity** and
-  **partitionable devices**, a bare device name does not express a capacity share or the counter
-  draw of a partition. An `AllocationResult` (`*resourceapi.AllocationResult`) is the exact data
-  structure produced by the DRA allocator during `Filter` and consumed by `dynamicresources` when
-  building its allocated state. Recording the preemptor's simulated `AllocationResult` holds the
-  exact share or partition counters the preemptor needs, without blocking the rest of the device.
-* **Why victim `ResourceClaim` UIDs are also recorded:** A simulated `AllocationResult` has no
-  completion condition of its own in the API before t4, and checking whether a simulated
-  `AllocationResult` conflicts with arbitrary deallocating claims in the informer cache would
-  require complex counter and partition-overlap math across `ResourceSlice`s (since a preemptor's
-  partition name may differ from the partitions held by the victims). Recording the UIDs of the
-  victim claims that `RemovePod` released during the winning simulation gives an O(1), directly
-  observable completion condition (`claim.Status.Allocation == nil` at t3) and lets `AddPod`
-  subtract those exact victim allocations while `Status.Allocation != nil` with zero conflict math.
+waking waiting pods via `dynamicresources`'s existing `QueueingHint` (`isSchedulableAfterClaimChange`).
+Under `DRAPreemption`, `dynamicresources` also registers an `AssignedPod/Delete` `QueueingHint` to
+wake preemptors gated by async preemption when a victim with claims is deleted on their nominated
+node (since `ResourceClaim` events do not wake gated pods), and to wake pods waiting on devices from
+a forgotten assumed pod whose pending allocations `Unreserve` dropped without a `ResourceClaim` event.
 
 ### Deferred: workload-aware preemption
 
@@ -751,10 +737,16 @@ scenarios will be handled by integration tests.
 
 - Tests are in Testgrid and linked in the KEP
 - Alignment on whether DRA state and claim nominations should move from `dynamicresources` into the
-  core scheduler framework (replacing `NominationExtensions`)
+  core scheduler framework (replacing `NominationExtensions` and `VictimExtensions`)
 - An agreed-upon design for how claim nominations can be persisted in the API to survive a scheduler
   restart and be visible to external components such as Cluster Autoscaler.
 - Metrics for claim nominations exposed and documented
+- Support for (or explicit scope decision on) consumable capacity, DRA Shared Consumable Capacity
+  (`DRASharedConsumableCapacity`), and shared `ResourceClaim`s
+- Replace synthetic fabricated `ResourceClaim` nomination events (dispatched synchronously under the
+  queue lock) with dedicated or plugin-scoped events and off-lock requeuing
+- Consistent `PreFilter` snapshotting of claims and settling victim claims, and full
+  read-your-writes in-memory nomination tracking (including with `SchedulerAsyncAPICalls`)
 
 
 #### GA
@@ -972,8 +964,11 @@ previous answers based on experience in the field.
 
 ###### Will enabling / using this feature result in any new API calls?
 
-The `dynamicresources` plugin itself makes no new API calls. The preemption simulation runs against
-state the plugin already maintains.
+The preemption simulation itself makes no new API calls and runs against state the plugin already
+maintains. When `PreBind` fails for a pod (such as a victim canceled while waiting on device binding
+conditions), `Unreserve` issues a `ResourceClaim` status update to deallocate a sole-consumer claim
+allocated in that cycle instead of only patching `ReservedFor` (with `PostFilter` as a fallback for
+leftover victim claims).
 
 Enabling the feature does however make pods referencing ResourceClaims eligible for preemption, so
 the scheduler will issue pod deletions and `DisruptionTarget` condition updates for those pods
@@ -1003,11 +998,10 @@ today.
 It can lead to some additional work in the scheduler, since we are enabling
 preemption simulation for a new scheduler plugin.
 
-The scheduler additionally holds one claim nomination per preemptor pod that is waiting for an
-earlier preemption to settle, containing the simulated allocation results for the preemptor and the
-UIDs of the victim claims being released. The number of such nominations is bounded by the number of
-in-flight preemptions, and each is discarded when the preemptor is scheduled, deleted, or has its
-`nominatedNodeName` cleared.
+The scheduler additionally holds one device hold per nominated preemptor pod and tracks pending
+victim claims per node in memory. Both are bounded by the number of in-flight preemptions: holds are
+discarded when the preemptor is assumed (after `Reserve` and `Permit`), deleted, or has its
+nomination cleared, and victim claims are removed once deallocated, deleted, or reallocated.
 
 ###### Can enabling / using this feature result in resource exhaustion of some node resources (PIDs, sockets, inodes, etc.)?
 
@@ -1028,8 +1022,9 @@ details). For now, we leave it here.
 
 ###### How does this feature react if the API server and/or etcd is unavailable?
 
-The `dynamicresources` plugin does not add any calls to the API server compared to what it already
-does, so the plugin behaves as it would without this feature enabled.
+The preemption simulation adds no API calls compared to normal operation; any `Unreserve` or
+`PostFilter` deallocation calls for `PreBind`-canceled victims fail while the API server is
+unavailable and remain tracked until it recovers.
 
 Preemption as a whole cannot make progress while the API server is unavailable: victim pods cannot
 be deleted and their ResourceClaims cannot be deallocated, so claim nominations remain active until
@@ -1074,15 +1069,19 @@ Kubernetes has a well-established framework for preemption, and this KEP uses it
 a separate mechanism for DRA. The alternatives below all concern the settling window described in
 [Preemption settling for DRA](#preemption-settling-for-dra).
 
-**Nominating devices rather than simulated allocations and victim claims.** Discussed in
-[Why simulated allocations and victim claims rather than devices](#why-simulated-allocations-and-victim-claims-rather-than-devices).
+**Tracking only held devices without victim claims.** A hold on the preemptor's selected devices
+has no completion condition of its own in the API, and checking whether it still conflicts with
+arbitrary deallocating claims would require counter and partition-overlap checks across
+`ResourceSlice`s (since a preemptor's partition name may differ from the victims'). Tracking victim
+`ResourceClaim`s separately gives a direct completion check (`Status.Allocation == nil`, deletion,
+or reallocation) and also lets the plugin clean up leftover claims from `PreBind`-canceled victims.
 
 **Holding the victims' claims rather than the preemptor's simulated allocation.** Rather than
-recording the simulated `AllocationResult`s computed for the preemptor and adding them via `AddPod`,
-the plugin could hold the `AllocationResult`s of the victim claims that were released. We rejected
+recording the simulated `DeviceAllocationResult`s computed for the preemptor and holding them via
+`AddPod`, the plugin could hold the allocations of the victim claims that were released. We rejected
 this because a victim claim may hold more capacity than the preemptor needs—such as multiple devices
-when the preemptor needs only one, or a larger share of consumable capacity—which would unnecessarily
-block other pods from claiming the surplus capacity during the settling window.
+when the preemptor needs only one, or (once supported) a larger share of consumable capacity—which
+would unnecessarily block other pods from claiming the surplus capacity during the settling window.
 
 **Allocating the preemptor's claims eagerly.** Rather than recording an in-memory nomination, the
 scheduler could write the allocation computed during preemption to the preemptor's ResourceClaims
@@ -1092,9 +1091,10 @@ computed against a simulated state and may no longer be valid once the cluster s
 because it would need an unwind path for the case where the preemptor ultimately cannot be
 scheduled.
 
-**Deallocating the victims' claims from the scheduler.** The scheduler could clear
+**Deallocating the victims' claims from the scheduler.** For bound victims, the scheduler could clear
 `Status.Allocation` itself once the victim pods are gone, instead of waiting for the resourceclaim
-controller. This shortens the interval from t1 to t3 but does not remove it, does nothing for the
+controller. (Unbound victims canceled in `PreBind` are already deallocated by the scheduler because
+the controller does not deallocate a claim after `Unreserve` removes `ReservedFor`.) This shortens the interval from t1 to t3 but does not remove it, does nothing for the
 grace period from t0 to t1, and does not prevent device stealing between t3 and t4. It would also
 have to cope with the scheduler's informer cache not yet reflecting its own update. It is a
 possible later optimization rather than a substitute.
@@ -1103,13 +1103,14 @@ possible later optimization rather than a substitute.
 window altogether, but blocks the scheduler for the length of the victims' grace periods and is
 therefore not acceptable.
 
-**Deferring preemption from the plugin's PostFilter rather than through `NominationExtensions`.**
+**Deferring preemption from the plugin's PostFilter rather than through `VictimExtensions`.**
 The `dynamicresources` plugin is registered immediately before `DefaultPreemption` at the PostFilter
 extension point, and `RunPostFilterPlugins` returns as soon as a plugin reports
 `UnschedulableAndUnresolvable`. The plugin could therefore return that status while the pod has an
-unsettled nomination, and `DefaultPreemption` would not run for that scheduling attempt. We did not
-choose it because it still would not notify the plugin which candidate won `SelectCandidate`, and
-because it depends on the relative ordering of the two plugins at `PostFilter`.
+unsettled victim claim on its nominated node, and `DefaultPreemption` would not run for that
+scheduling attempt. We did not choose it because it still would not notify the plugin about
+committed nominations or actuated victims, and because it depends on the relative ordering of the
+two plugins at `PostFilter`.
 
 **Accepting the behavior and relying on priority.** Preemption is best-effort, so the scheduler
 could simply let the preemptor retry. We rejected this because the situation that motivates this
