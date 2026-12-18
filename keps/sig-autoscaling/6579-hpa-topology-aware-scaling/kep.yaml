@@ -1,0 +1,40 @@
+title: HPA topology-aware scaling
+kep-number: 6579
+authors:
+  - "@0x89Parth"
+owning-sig: sig-autoscaling
+participating-sigs: []
+status: provisional
+creation-date: 2026-12-14
+reviewers:
+  - TBD
+approvers:
+  - TBD
+
+see-also:
+  - "/keps/sig-node/4742-node-topology-downward-api"
+  - "/keps/sig-network/4444-service-traffic-distribution"
+  - "/keps/sig-network/3015-prefer-same-node"
+  - "/keps/sig-network/2433-topology-aware-hints"
+  - "/keps/sig-autoscaling/853-configurable-hpa-scale-velocity"
+replaces:
+
+stage: alpha
+
+latest-milestone: "v1.39"
+
+milestone:
+  alpha: "v1.39"
+
+feature-gates:
+  - name: HPATopologyAwareScaling
+    components:
+      - kube-apiserver
+      - kube-controller-manager
+disable-supported: true
+
+metrics:
+  - horizontal_pod_autoscaler_controller_metric_computation_duration_seconds
+  - horizontal_pod_autoscaler_controller_metric_computation_total
+  - horizontal_pod_autoscaler_controller_reconciliations_total
+  - horizontal_pod_autoscaler_controller_desired_replicas
