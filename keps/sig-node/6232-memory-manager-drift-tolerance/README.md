@@ -590,6 +590,7 @@ current `/sys/.../nodeN/meminfo`.
 - 2026-11-15: further code review of kubernetes/kubernetes#140473. The
   recomputed memory tables are checked for consistency too, the node e2e tests
   no longer change the checkpoint, and the e2e gap for a real drift is recorded.
+- 2026-11-17: the code missed the v1.38 code freeze, so alpha moves to v1.39.
 
 ## Drawbacks
 
