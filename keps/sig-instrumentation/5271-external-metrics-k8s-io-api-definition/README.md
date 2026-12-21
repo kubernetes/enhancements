@@ -47,7 +47,7 @@ Items marked with (R) are required *prior to targeting to a milestone / release*
 - [ ] (R) Production readiness review approved
 - [X] "Implementation History" section is up-to-date for milestone
 - [ ] User-facing documentation has been created in [kubernetes/website], for publication to [kubernetes.io]
-- [ ] Supporting documentation—e.g., additional design documents, links to mailing list discussions/SIG meetings, relevant PRs/issues, release notes
+- [X] Supporting documentation—e.g., additional design documents, links to mailing list discussions/SIG meetings, relevant PRs/issues, release notes
 
 [kubernetes.io]: https://kubernetes.io/
 [kubernetes/enhancements]: https://git.k8s.io/enhancements
@@ -64,7 +64,7 @@ discovery.
 
 The HPA controller reads `External` metrics through
 `external.metrics.k8s.io/v1beta1`. Adapters such as Prometheus Adapter and
-KEDA serve this API. The API types have not changed since `v1beta1` was
+KEDA serve this API. The API fields have not changed since `v1beta1` was
 added in v1.10
 ([kubernetes/kubernetes#60079](https://github.com/kubernetes/kubernetes/pull/60079)),
 but there is no stable version for adapters and clients to move to.
@@ -86,9 +86,8 @@ v1.37. This KEP does the same for `external.metrics.k8s.io`.
 
 - Introduce `v1` version of the API that differs from `v1beta1` in any way,
   except naming.
-- Drop support for the existing `v1beta1` version as part of this graduation.
-  `v1beta1` stays in `k8s.io/metrics`. It is deprecated once `v1` is GA and
-  removed in a later release, following the
+- Deprecate or remove `v1beta1`. It stays in `k8s.io/metrics`. Deprecating it
+  is a separate decision under the
   [deprecation policy](https://kubernetes.io/docs/reference/using-api/deprecation-policy/).
 - Add `v1` to Prometheus Adapter. Its deprecation is discussed in
   [kubernetes-sigs/prometheus-adapter#701](https://github.com/kubernetes-sigs/prometheus-adapter/issues/701).
@@ -107,23 +106,43 @@ their behavior: `NewForConfig` and `NewForConfigOrDie` use `v1beta1`, and
 a value read through `v1` is returned as the `v1beta1` types, so existing
 callers keep compiling.
 
-Adapters can add `v1` on their own schedule. HPA must keep working with an
-adapter that serves only `v1beta1`. Adapters built on
+Adapters can add `v1` on their own schedule. With an adapter that serves only
+`v1beta1`, HPA keeps using `v1beta1`, as long as aggregated discovery lists it
+as current (see [Risks and Mitigations](#risks-and-mitigations)). Adapters
+built on
 [`sigs.k8s.io/custom-metrics-apiserver`](https://github.com/kubernetes-sigs/custom-metrics-apiserver)
 need that library to serve both versions. Today its `InstallExternalMetricsAPI`
-installs only one version.
+installs only the version that `k8s.io/metrics` puts first in
+`SetVersionPriority`. If `v1` came first there, an adapter that only updates
+its dependencies would serve `v1` and stop serving `v1beta1`. So `v1beta1`
+stays first in `k8s.io/metrics` until the library installs both versions. This
+order does not affect which version HPA selects.
 
 <<[UNRESOLVED @dgrisonnet]>>
-This proposal keeps the `v1beta1` selector semantics. The `labelSelector`
-parameter stays a Kubernetes label selector, so the label value limits
-described in
-[kubernetes/kubernetes#102056](https://github.com/kubernetes/kubernetes/issues/102056)
-stay. The earlier GA issue
+`v1` keeps the `v1beta1` selector semantics. The `labelSelector` parameter
+stays a Kubernetes label selector, so a selector value that is not a valid
+label value, such as one with `/` or `#`, still fails
+([kubernetes/kubernetes#102056](https://github.com/kubernetes/kubernetes/issues/102056)).
+The HPA API accepts such a value, but the HPA controller cannot convert it,
+and `custom-metrics-apiserver` rejects it in the query.
+
+The earlier GA issue
 ([kubernetes/enhancements#3135](https://github.com/kubernetes/enhancements/issues/3135#issuecomment-1065232831))
-said that #102056 would need to be addressed as part of the GA. SIG
-Instrumentation should confirm that GA can keep these semantics and track
+said that #102056 will need to be addressed as part of the GA. The fixes
+suggested in #102056 are to accept more selector values or to add a new filter
+field. `v1` can take either one later without a new version.
+
+SIG Instrumentation should confirm that GA can keep these semantics and track
 #102056 separately.
 <<[/UNRESOLVED]>>
+
+Access control does not change. An RBAC rule names the API group, and the
+metric as the resource, but not the version, so existing roles, including the
+role of the HPA controller, also cover `v1`. The review of the original API
+proposal asked for [a clear idea on access
+control](https://github.com/kubernetes/community/pull/1802#discussion_r170535704)
+before GA, possibly with a policy for label level access. That policy would be
+a new object, so it can be added after GA.
 
 ### Risks and Mitigations
 
@@ -140,24 +159,32 @@ the adapter already serves.
 | Version-aware client | `v1beta1` only | `v1beta1` |
 | Version-aware client | `v1` only | `v1` |
 | Version-aware client | Both versions, stable preferred | `v1` |
-| Version-aware client | Both versions, beta preferred | `v1beta1` under the proposed discovery policy |
+| Version-aware client | Both versions, beta preferred | `v1beta1` |
 | Version-aware client | Both registered, adapter serves only `v1beta1`, aggregated discovery marks `v1` as stale | `v1beta1` |
 | Version-aware client | Both registered, adapter serves only `v1beta1`, aggregated discovery lists `v1` as current with no resources | `v1` if it comes first, and the metric read fails |
 
-The aggregator marks a version as stale when its discovery request fails.
-This happens when the adapter cannot be reached, or when the adapter does not
-serve aggregated discovery and returns an error for
-`/apis/external.metrics.k8s.io/<version>`. If the adapter serves aggregated
-discovery and its document does not list the version, the aggregator lists
-the version as current with no resources. Adapters built on `k8s.io/apiserver`
-serve aggregated discovery, so a `v1` APIService in front of such an adapter
-that serves only `v1beta1` is normally listed as current. Adapters built on
-`custom-metrics-apiserver` also leave the metrics groups out of that document
-([kubernetes-sigs/custom-metrics-apiserver#259](https://github.com/kubernetes-sigs/custom-metrics-apiserver/issues/259)),
-so the aggregator lists `v1beta1` with no resources too. client-go keeps a
-current version even when it has no resources, and the version-aware client
-keeps it as well, because for these adapters `v1beta1` has no resources
-either.
+HPA does not use a version that the aggregator marks as stale. A version is
+stale when its discovery request fails, which happens when:
+
+- the adapter cannot be reached
+- the adapter does not serve aggregated discovery, and returns an error for
+  `/apis/external.metrics.k8s.io/<version>`
+- the adapter returns 503 for `/apis`, even if its version paths still work.
+  For other errors, such as 403, 404 and 500, the aggregator falls back to
+  unaggregated discovery. For 503 it does not.
+
+In the 503 case the existing beta client can still read metrics, and the
+version-aware client cannot. The custom metrics client already has this limit.
+
+If the adapter serves aggregated discovery but leaves a version out of its
+document, the aggregator lists that version as current with no resources.
+Adapters built on `k8s.io/apiserver` serve aggregated discovery, so this is the
+normal result for a `v1` APIService in front of such an adapter that serves
+only `v1beta1`. Adapters built on `custom-metrics-apiserver` also leave out
+`v1beta1`
+([kubernetes-sigs/custom-metrics-apiserver#259](https://github.com/kubernetes-sigs/custom-metrics-apiserver/issues/259)).
+So the version-aware client has to keep a current version that has no
+resources. If it skipped such versions, it could not read from these adapters.
 
 A client that only knows `v1beta1` stops working if the `v1beta1` APIService
 is removed. Register each version only after the adapter serves it. The client
@@ -289,12 +316,11 @@ built, promoted and set there. The server was added the same way, in
   add the `v1` types to the round trip and compatibility tests.
 - [`k8s.io/metrics/pkg/client/external_metrics`](https://github.com/kubernetes/kubernetes/tree/master/staging/src/k8s.io/metrics/pkg/client/external_metrics):
   there are no tests today. Add tests against an HTTP test server for version
-  selection with only `v1beta1`, only `v1`, both versions with each
-  preference, an unknown preferred version and no supported version. Check the
-  path, namespace and label selector of each request, and the `apiVersion` and
-  `kind` of the response. Check that a value read through `v1` reaches the
-  caller through the `v1beta1` Go types, and that a 403, 404 or 503 is returned
-  without a request to the other version.
+  selection with only `v1beta1`, only `v1`, both versions with each preference,
+  an unknown preferred version and no supported version. Check the path,
+  namespace and label selector of each request. Check that a value read through
+  `v1` reaches the caller through the `v1beta1` Go types, and that a 403, 404
+  or 503 is returned without a request to the other version.
 - [`k8s.io/kubernetes/pkg/controller/podautoscaler/metrics`](https://github.com/kubernetes/kubernetes/blob/master/pkg/controller/podautoscaler/metrics/client_test.go):
   `TestRESTClientExternalMetrics` uses a fake client that returns decoded
   objects, so it does not see the API version. It keeps checking the values,
@@ -307,25 +333,22 @@ built, promoted and set there. The server was added the same way, in
   discovery.
 - Add a test that registers an adapter through the aggregation layer, as
   [`test/integration/examples/apiserver_test.go`](https://github.com/kubernetes/kubernetes/blob/master/test/integration/examples/apiserver_test.go)
-  does for the sample API server. Keep one client while the test moves from
+  does for the sample API server. The test keeps one client while it moves from
   `v1beta1` only to both versions, changes the priorities, removes `v1` and
-  adds it back, and clear its version cache after each change, as
-  `PeriodicallyInvalidate` does. At each step, check that the client follows
-  the change: the request path, the returned group, version and kind, and the
-  values. Also cover a `v1` APIService whose backend serves only `v1beta1`,
-  while `v1beta1` works and both APIServices have the same priority. Wait
-  until aggregated discovery shows the expected freshness for `v1`, then clear
-  the version cache of the same client and read. With a backend that serves
-  only unaggregated discovery, `v1` is stale and the client uses `v1beta1`.
-  With a backend whose aggregated discovery document leaves out `v1`, `v1` is
-  current with no resources, the client sends the read to `v1`, and the read
-  fails. Check this failure on the client side. The backend returns 404 for
-  `/apis/external.metrics.k8s.io/v1`, so the `v1` APIService becomes not
-  `Available`, and the aggregator then answers the read with 503 without
-  sending it to the backend. The aggregator updates this condition and
-  aggregated discovery separately, so in this case the test also waits for
-  `Available=False` before it reads. This test clears the version cache
-  itself. The e2e test checks that kube-controller-manager clears it.
+  adds it back. After each change it clears the version cache of the client, as
+  `PeriodicallyInvalidate` does, and checks the request path, the values, and
+  the `apiVersion` and `kind` in the response body (client-go clears these two
+  in the decoded object).
+- In the same test, cover a `v1` APIService whose backend serves only
+  `v1beta1`, with the same priority for both APIServices:
+  - If the backend has no aggregated discovery, `v1` is stale and the client
+    uses `v1beta1`.
+  - If the backend has aggregated discovery without `v1`, `v1` is current with
+    no resources. The client selects `v1` and the read fails. The aggregator
+    answers it with 503 and does not call the backend, because the `v1`
+    APIService is not `Available`, so the test checks the failure on the client
+    side. It waits for `Available=False` before it reads, because the
+    aggregator updates this condition and aggregated discovery separately.
 
 ##### e2e tests
 
@@ -333,28 +356,24 @@ built, promoted and set there. The server was added the same way, in
   scales a deployment on an external metric served by agnhost. It runs in
   `ci-kubernetes-e2e-autoscaling-hpa-cpu`
   ([sig-autoscaling-hpa-periodics](https://testgrid.k8s.io/sig-autoscaling-hpa-periodics)).
-  The helpers in `test/e2e/framework/autoscaling` register only the `v1beta1`
-  APIService. The test checks only the replica count today, so it also
-  passes if HPA keeps reading `v1beta1`, for example when
-  kube-controller-manager still builds the client with
-  `external_metrics.NewForConfig`. The test will register `v1beta1` first and
-  wait until the agnhost log shows a successful read through `v1beta1`. Then
-  it registers `v1` with the same priority and waits until the log shows a
-  successful read of
+  Today it registers only the `v1beta1` APIService and checks only the replica
+  count, so it would also pass if kube-controller-manager still used the
+  `v1beta1` client.
+
+  The test will register `v1beta1` first and wait until the agnhost log shows a
+  successful read through it. Then it registers `v1` with the same priority and
+  waits for a successful read of
   `/apis/external.metrics.k8s.io/v1/namespaces/<test-namespace>/queue_messages_ready`.
   HPA moves to `v1` only after kube-controller-manager clears the version
-  cache, so this step also checks that it does this for the new client. After
-  that, the test changes the metric value, checks that the deployment scales
-  to the expected replica count, and checks that the log has no more reads
-  through `v1beta1`. Nothing else reads this metric during the test, so these
-  requests come from the HPA. The helpers delete both APIServices after the
-  test. The test runs as `[Serial]` and creates both APIServices itself, as
-  it already does for `v1beta1`, so adding `v1` does not change an
-  APIService that other tests or addons use. Other version changes are
-  tested in integration, as suggested for resource metrics in
+  cache, so this step covers that too. After that, the test changes the metric
+  value, checks that the deployment scales to the expected replica count, and
+  checks that the log has no more reads through `v1beta1`.
+
+  The test is `[Serial]`, and it creates and deletes both APIServices itself, as
+  it already does for `v1beta1`. The scale-to-zero test in the same file uses
+  the same helpers. Other version changes are tested in integration, as
+  suggested for resource metrics in
   [kubernetes/kubernetes#141366](https://github.com/kubernetes/kubernetes/pull/141366#issuecomment-6289656236).
-  The scale-to-zero test in the same file uses the same helpers and also
-  runs in this job.
 
 ### Graduation Criteria
 
@@ -379,7 +398,10 @@ pre-date the KEP process in k/k. For more information, please see the KEP issue.
 ### Upgrade / Downgrade Strategy
 
 Upgrading the control plane needs no change to the adapter. With an adapter
-that serves only `v1beta1`, HPA keeps reading through `v1beta1`.
+that serves only `v1beta1`, HPA keeps reading through `v1beta1`, as long as
+aggregated discovery lists `v1beta1` as current. An adapter that returns 503
+for `/apis` has to fix that before the upgrade (see
+[Risks and Mitigations](#risks-and-mitigations)).
 
 To start using `v1`, update the adapter so that it serves `v1`, then create
 the `v1` APIService. Check that the APIService is `Available` and that a
@@ -393,9 +415,10 @@ control plane may be rolled back.
 
 Before rolling the control plane back, make sure that `v1beta1` works, as
 described in [Feature Enablement and Rollback](#feature-enablement-and-rollback).
-To stop serving `v1` while the controller is version-aware, delete the `v1`
-APIService first, and then remove `v1` from the adapter. After the deletion,
-check that HPA reads the metrics again, as described in the same section.
+To stop serving `v1` while the controller is version-aware, give `v1beta1` the
+higher `versionPriority`, wait until HPA reads through `v1beta1`, delete the
+`v1` APIService, and then remove `v1` from the adapter. The same section
+describes these steps.
 
 ### Version Skew Strategy
 
@@ -416,18 +439,15 @@ comes before `v1beta1`. So an operator who gives `v1beta1` the higher priority
 keeps HPA on `v1beta1`, even when `v1` works. The resource metrics client
 proposed in
 [kubernetes/kubernetes#141366](https://github.com/kubernetes/kubernetes/pull/141366)
-makes the same choice, after
+also follows the order of discovery, after
 [this review discussion](https://github.com/kubernetes/kubernetes/pull/141366#discussion_r4436785085).
 Always using `v1` is listed under [Alternatives](#alternatives).
 
-<<[UNRESOLVED adapter default priorities]>>
-SIG Instrumentation should decide which priorities adapters set by default
-when they serve both versions. This KEP proposes the same `versionPriority`
-for both versions, as the metrics-server chart sets for
+Adapters that serve both versions should register both APIServices with the
+same `versionPriority`, as the metrics-server chart does for
 `v1.metrics.k8s.io` and `v1beta1.metrics.k8s.io` (100 for both). HPA then
 uses `v1`, and an operator can still give `v1beta1` a higher priority. KEDA
 sets 100 for `v1beta1.external.metrics.k8s.io` today.
-<<[/UNRESOLVED]>>
 
 ## Production Readiness Review Questionnaire
 
@@ -438,7 +458,7 @@ sets 100 for `v1beta1.external.metrics.k8s.io` today.
 - [X] Other
   - Describe the mechanism: An operator enables `v1` by updating the adapter
     to serve it and creating the `v1` APIService. Deleting that APIService
-    disables it. The HPA controller always selects the version through
+    withdraws `v1`. The HPA controller always selects the version through
     discovery, and with only the `v1beta1` APIService it selects `v1beta1`.
   - Will enabling / disabling the feature require downtime of the control
     plane? No.
@@ -447,41 +467,47 @@ sets 100 for `v1beta1.external.metrics.k8s.io` today.
 
 ###### Does enabling the feature change any default behavior?
 
-With an adapter that serves only `v1beta1`, no. With an adapter that serves
-both versions, the HPA controller switches to the version that discovery
-prefers, which is `v1` unless an operator gives `v1beta1` a higher priority.
-Both versions return the same fields and values.
+Yes. The HPA controller reads external metrics only if discovery lists a
+version as current. With an adapter that serves only `v1beta1`, it keeps using
+`v1beta1`. With an adapter that serves both versions, it switches to the
+version that discovery prefers, which is `v1` unless an operator gives
+`v1beta1` a higher priority. Both versions return the same fields and values.
 
 ###### Can the feature be disabled once it has been enabled (i.e. can we roll back the enablement)?
 
-Yes, if `v1beta1` works. Before you delete the `v1` APIService, read a metric
-through `v1beta1` with the HPA's namespace and selector, and check that it
-returns data. If the adapter serves only `v1`, first make it serve `v1beta1`
-and create the `v1beta1` APIService. Without them, HPA has no version to move
-to, and waiting does not help.
+The `v1` endpoint can be withdrawn if `v1beta1` works. The version selection
+in the HPA controller cannot be turned off, so `disable-supported` is `false`
+in `kep.yaml`.
 
-After the `v1` APIService is deleted, a version-aware controller that reads
-through `v1` moves to `v1beta1` when its version cache is cleared, which
-happens every HPA sync period. Until then, its reads through `v1` fail. A
-controller that already reads through `v1beta1`, because `v1beta1` has the
-higher priority, is not affected. Wait until each external metric of the HPA
-has a value in `status.currentMetrics` again. Usually this takes at most two
-HPA sync periods: the cache is cleared within one period after the deletion,
-and the HPA reads the metric again within one more period. It takes longer
-if discovery fails or the HPA workers fall behind. When a
-read fails, the controller writes an empty entry for that metric, and
-`kubectl describe hpa` shows `<unknown>` for it. If the status update fails,
-the old values stay, so also check that the adapter receives HPA reads
-through `v1beta1`, for example in its request metrics or logs. Other clients
-that read only `v1` stop working until the `v1` APIService is created again.
-The same `v1beta1` check applies before rolling the control plane back to a
-version that only knows `v1beta1`.
+Before you withdraw `v1`, read a metric through `v1beta1` with the HPA's
+namespace and selector, and check that it returns data. If the adapter serves
+only `v1`, first make it serve `v1beta1` and create the `v1beta1` APIService.
+Without them, HPA has no version to move to, and waiting does not help.
+
+While both versions work, give the `v1beta1` APIService a higher
+`versionPriority` than the `v1` one. HPA moves to `v1beta1` when its version
+cache is cleared, which happens every HPA sync period. Check in the request
+metrics or logs of the adapter that HPA reads through `v1beta1`, and then
+delete the `v1` APIService.
+
+If you delete the `v1` APIService while HPA still reads through `v1`, external
+metric reads fail until the version cache is cleared and the HPA reads the
+metric again. This usually takes at most two HPA sync periods, and longer if
+discovery fails or the HPA workers fall behind. In that time
+`kubectl describe hpa` shows `<unknown>` for the metric. Wait until each
+external metric has a value in `status.currentMetrics` again, and check that
+the adapter receives reads through `v1beta1`, because the old values stay if a
+status update fails.
+
+Other clients that read only `v1` stop working until the `v1` APIService is
+created again. Check `v1beta1` in the same way before you roll the control
+plane back to a version that only knows `v1beta1`.
 
 ###### What happens if we reenable the feature if it was previously rolled back?
 
-Create the `v1` APIService again after the adapter serves `v1`. The
-controller selects `v1` again after its version cache is cleared, if
-discovery prefers `v1`.
+Create the `v1` APIService again after the adapter serves `v1`, and give both
+APIServices the same `versionPriority`. The controller selects `v1` again
+after its version cache is cleared.
 
 ###### Are there any tests for feature enablement/disablement?
 
@@ -532,18 +558,16 @@ the registered APIServices and the version that HPA selects change.
    `v1.external.metrics.k8s.io` APIService with the same `versionPriority` as
    the `v1beta1` one. Check that both APIServices report `Available=True` and
    that HPA requests move to the `v1` path.
-3. Downgrade: delete the `v1` APIService and check that HPA requests move back
-   to the `v1beta1` path. Then roll back the adapter to serve only `v1beta1`,
-   and roll back kube-controller-manager and then kube-apiserver. Check that
-   HPA requests keep the `v1beta1` path and that HPAs keep
-   `ScalingActive=True`.
+3. Downgrade: give `v1beta1` the higher `versionPriority` and check that HPA
+   requests move back to the `v1beta1` path. Then delete the `v1` APIService,
+   roll back the adapter to serve only `v1beta1`, and roll back
+   kube-controller-manager and then kube-apiserver. Check that HPA requests
+   keep the `v1beta1` path and that HPAs keep `ScalingActive=True`.
 4. Upgrade again: repeat steps 1 and 2 and their checks.
 
 ###### Is the rollout accompanied by any deprecations and/or removals of features, APIs, fields of API types, flags, etc.?
 
-This rollout adds `v1` and removes nothing. Graduating `v1` deprecates
-`v1beta1`, which stays in `k8s.io/metrics` and is removed only in a later
-release, following the deprecation policy.
+No. This rollout adds `v1`, and `v1beta1` stays (see [Non-Goals](#non-goals)).
 
 ### Monitoring Requirements
 
@@ -564,10 +588,11 @@ discovery prefers `v1` (see [Version Skew Strategy](#version-skew-strategy)).
   ```
 - [X] Other
   - Details: the registered versions can be listed, and a metric can be read
-    through `v1` directly:
+    through `v1` directly. Use the namespace and the URL-encoded selector of
+    the HPA. KEDA returns an error for a read without the selector.
   ```
   kubectl get --raw /apis/external.metrics.k8s.io/ | jq .
-  kubectl get --raw "/apis/external.metrics.k8s.io/v1/namespaces/<namespace>/<metric>"
+  kubectl get --raw "/apis/external.metrics.k8s.io/v1/namespaces/<namespace>/<metric>?labelSelector=<selector>"
   ```
 
 ###### What are the reasonable SLOs (Service Level Objectives) for the enhancement?
@@ -617,11 +642,11 @@ aggregation layer to route the requests accordingly.
 
 Yes. To select the version, the HPA controller reads the API group list with
 `ServerGroups()`, as it already does for custom metrics. Each query sends
-`GET /api` and `GET /apis`. While a version is selected, there is at most one
-query per HPA sync period (15 seconds by default). If discovery fails or lists
-no supported version, nothing is cached, and each external metric read runs a
-new query, so the controller sends about two discovery requests per external
-metric in each sync period.
+`GET /api` and, if that succeeds, `GET /apis`. While a version is selected,
+there is at most one query per HPA sync period (15 seconds by default). If
+discovery fails or lists no supported version, nothing is cached, and each
+external metric read runs a new query, so the controller sends up to two
+discovery requests per external metric in each sync period.
 
 ###### Will enabling / using this feature result in introducing new API types?
 
@@ -721,3 +746,6 @@ Always use `v1` when the adapter serves it, and use `v1beta1` otherwise. This
 ignores a `versionPriority` that an operator set on purpose, and it differs
 from how the custom metrics client and the resource metrics client proposed
 in kubernetes/kubernetes#141366 select a version.
+
+Fix kubernetes/kubernetes#102056 before GA. Both fixes discussed there can be
+added to `v1` later, so GA does not need to wait for them.

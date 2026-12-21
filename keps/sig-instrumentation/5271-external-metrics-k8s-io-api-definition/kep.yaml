@@ -6,10 +6,11 @@ authors:
 owning-sig: sig-instrumentation
 participating-sigs:
   - sig-autoscaling
-status: provisional
+status: implementable
 creation-date: "2025-05-05"
 reviewers:
   - "@dgrisonnet"
+  - "@tico88612"
 approvers:
   - "@dgrisonnet"
 
@@ -35,9 +36,8 @@ milestone:
 
 # The following PRR answers are required at alpha release
 # List the feature gate name and the components for which it must be enabled
-feature-gates:  # Not gated. HPA selects v1 only when a v1 APIService is
-                # registered.
-disable-supported: true
+feature-gates: [] # Not gated. HPA selects v1 only when a v1 APIService is registered.
+disable-supported: false
 
 # The following PRR answers are required at beta release
 metrics:
