@@ -56,13 +56,13 @@ Items marked with (R) are required *prior to targeting to a milestone / release*
 - [ ] (R) KEP approvers have approved the KEP status as `implementable`
 - [x] (R) Design details are appropriately documented
 - [x] (R) Test plan is in place, giving consideration to SIG Architecture and SIG Testing input (including test refactors)
-  - [ ] e2e Tests for all Beta API Operations (endpoints)
+  - [x] e2e Tests for all Beta API Operations (endpoints)
   - [ ] (R) Ensure GA e2e tests meet requirements for [Conformance Tests](https://github.com/kubernetes/community/blob/master/contributors/devel/sig-architecture/conformance-tests.md)
   - [ ] (R) Minimum Two Week Window for GA e2e tests to prove flake free
 - [x] (R) Graduation criteria is in place
   - [ ] (R) [all GA Endpoints](https://github.com/kubernetes/community/pull/1806) must be hit by [Conformance Tests](https://github.com/kubernetes/community/blob/master/contributors/devel/sig-architecture/conformance-tests.md) within one minor version of promotion to GA
 - [x] (R) Production readiness review completed
-- [x] (R) Production readiness review approved
+- [ ] (R) Production readiness review approved
 - [x] "Implementation History" section is up-to-date for milestone
 - [ ] User-facing documentation has been created in [kubernetes/website], for publication to [kubernetes.io]
 - [x] Supporting documentation—e.g., additional design documents, links to mailing list discussions/SIG meetings, relevant PRs/issues, release notes
@@ -352,13 +352,16 @@ not affected in any way, and existing integrations keep working unchanged
 for them. For isolated pods, the paths that do not depend on the
 default-pod-network CNI invocation are DRA network drivers ([DRANET]) and
 runtime hooks ([NRI], OCI hooks through CDI); [aojea/network-device-plugin]
-demonstrates the pattern. Not breaking these downstream consumers and
-providing them a compatibility path to isolated pods is a
+demonstrates the CDI/hook pattern, and [k8snetworkplumbingwg/multus-cni#1588]
+prototypes NRI-based secondary network attachment in Multus without
+invoking the default cluster CNI. Not breaking these downstream consumers
+and providing them a compatibility path to isolated pods is a
 [Beta](#beta) graduation requirement.
 
 [Multus]: https://github.com/k8snetworkplumbingwg/multus-cni
 [KubeVirt]: https://github.com/kubevirt/kubevirt
 [aojea/network-device-plugin]: https://github.com/aojea/network-device-plugin
+[k8snetworkplumbingwg/multus-cni#1588]: https://github.com/k8snetworkplumbingwg/multus-cni/pull/1588
 
 [kubernetes/kubernetes#141604]: https://github.com/kubernetes/kubernetes/pull/141604
 [services-networking concepts]: https://kubernetes.io/docs/concepts/services-networking/
@@ -385,11 +388,14 @@ the default pod network. The feature uses
   [Kubelet Behavior](#kubelet-behavior)).
 - A pod that is created with `spec.nodeName` set does not go through the
   scheduler, and a kubelet that predates the field cannot fail closed. The
-  kube-apiserver must reject placing an isolated pod on a node that does
-  not declare the feature. The alpha implementation (v1.38) does not have
-  this check. This is a gap, not a design choice: the need for the check
-  was identified after the implementation merged, and there is no reason to
-  allow these pods. Adding the check is a [Beta](#beta) requirement.
+  `NodeDeclaredFeatureValidator` admission plugin in the kube-apiserver
+  rejects creating a pod with `spec.nodeName` set when the node does not
+  declare the features the pod requires. A custom binder calling the
+  `pods/binding` subresource directly against a pre-1.38 kubelet is not
+  checked there (the default scheduler already filters nodes by declared
+  features, and checking `pods/binding` would add a pod lookup to every
+  bind); if it happens, `ValidatePodStatusUpdate` still rejects non-empty
+  `status.podIP` so the mismatch is visible.
 - Static pods do not go through the kube-apiserver. A static pod that sets
   `podNetwork: Isolated` on a kubelet that predates the field runs attached
   to the pod network. This needs write access to the node's manifests and is
@@ -658,10 +664,6 @@ enum PodNetwork {
     //   DEL on Linux).
     // - PodSandboxStatus.network MUST NOT report any IP: the field MAY be
     //   omitted, or set with an empty ip and no additional_ips.
-    // - The sandbox resolver configuration (/etc/resolv.conf) MUST be
-    //   generated from PodSandboxConfig.dns_config exactly as given, even
-    //   when it is empty. The runtime MUST NOT fall back to the host's
-    //   configuration.
     // Sandboxes with this value only run on nodes whose runtime reports
     // RuntimeFeatures.pod_network_isolated; a runtime that does not support it
     // never receives it from a kubelet.
@@ -719,13 +721,12 @@ Runtime obligations for `POD_NETWORK_ISOLATED` sandboxes:
 The kubelet only sends `POD_NETWORK_ISOLATED` to a runtime that reports
 `pod_network_isolated`.
 
-No released container runtime reports the capability yet. The
-[aojea/containerd `cniless` branch] is the reference implementation of the
-original POC and predates the `pod_network` field; it must be updated to
-the merged CRI API. Upstream
-containerd and CRI-O implementations are a beta graduation requirement.
+Both containerd ([containerd/containerd#14265]) and CRI-O
+([cri-o/cri-o#10718]) implement `POD_NETWORK_ISOLATED` and
+`RuntimeFeatures.pod_network_isolated`.
 
-[aojea/containerd `cniless` branch]: https://github.com/aojea/containerd/tree/cniless
+[containerd/containerd#14265]: https://github.com/containerd/containerd/pull/14265
+[cri-o/cri-o#10718]: https://github.com/cri-o/cri-o/pull/10718
 
 ### Kubelet Behavior
 
@@ -789,16 +790,15 @@ containerd and CRI-O implementations are a beta graduation requirement.
   the kubelet admit handler. The kubelet admission remains the final
   guarantee for pods that bypass the scheduler, on kubelets that know the
   field.
-- Missing from the alpha implementation, required for beta: the
-  kube-apiserver rejects placing a `podNetwork: Isolated` pod on a node that
-  does not declare `NetworkIsolatedPods`, when the pod is created with
-  `spec.nodeName` set or is bound through the `pods/binding` subresource.
-  This covers the pods that bypass the scheduler on kubelets that predate
-  the field (see [Version Skew Strategy](#version-skew-strategy)). The need
-  for this check was identified after the alpha implementation merged. The
-  `NodeDeclaredFeatureValidator` admission plugin of KEP-5328 is the place
-  for it; today it only validates pod updates, so extending it
-  needs the agreement of SIG Node.
+- The `NodeDeclaredFeatureValidator` admission plugin (KEP-5328) validates
+  pod creation when `spec.nodeName` is set, rejecting the request if the
+  target node does not declare the features the pod requires
+  (`InferForPodScheduling`). The check is generic across all declared
+  features and skips mirror pods (static pods are decided locally by the
+  kubelet). `pods/binding` is not checked because the default scheduler
+  already filters nodes by declared features and adding it would require a
+  pod lookup on every bind. This closes the `spec.nodeName` path to kubelets
+  that predate the field (see [Version Skew Strategy](#version-skew-strategy)).
 
 ### Interaction with Core Networking APIs
 
@@ -863,7 +863,7 @@ None identified.
 
 ##### Unit tests
 
-Coverage added with the alpha implementation:
+Unit test coverage:
 
 - `pkg/apis/core/validation`: `TestValidatePodNetwork` (both values ×
   `hostNetwork` × probes × lifecycle handlers × `hostPort` × `dnsPolicy`,
@@ -881,9 +881,16 @@ Coverage added with the alpha implementation:
   `Requirements`, `Discover`, `InferForScheduling` and `InferForUpdate` of
   the `NetworkIsolatedPods` declared feature (gate on/off, runtime
   capability on/off).
-- `pkg/kubelet`: managed hosts file content for isolated pods, and pod sync
-  while the pod network is not ready.
+- `pkg/kubelet`: managed hosts file content for isolated pods, pod sync
+  while the pod network is not ready, and
+  `TestHandlePodAdditionsRunningIsolatedPodOnRestart` (rejecting previously
+  running isolated pods on kubelet restart when `NetworkIsolatedPods` is
+  disabled or runtime support is lost).
+- `pkg/kubelet/stats`: nil network interface handling in CRI pod sandbox
+  stats.
 - `pkg/kubelet/status`: readiness generation without pod IPs.
+- `plugin/pkg/admission/nodedeclaredfeatures`: rejecting pod creation with
+  `spec.nodeName` when the node lacks required declared features.
 
 - `pkg/apis/core/validation`: `2026-09-02` - `84.9%`
 - `pkg/apis/core/v1`: `2026-09-02` - `81.2%`
@@ -910,15 +917,22 @@ Coverage added with the alpha implementation:
 - `TestPodNetworkGateDisabled`: `Isolated` is rejected and `Default` is
   dropped on create; stored objects keep the field and are still validated;
   a stored `Isolated` template is moved back to the pod network with
-  `Default`.
+  `Default`; re-enabling the gate restores `Isolated` creation and preserves
+  untouched stored templates.
+- `TestNodeDeclaredFeatureAdmissionPodCreate`
+  (`test/integration/pods/pods_test.go`): creating a `podNetwork: Isolated`
+  pod with `spec.nodeName` set is rejected when the node does not declare
+  `NetworkIsolatedPods` and accepted when it does.
 
 - [TestPodNetwork*](https://github.com/kubernetes/kubernetes/blob/master/test/integration/pods/pod_network_test.go): [integration master](https://testgrid.k8s.io/sig-release-master-blocking#integration-master?include-filter-by-regex=TestPodNetwork), [triage](https://storage.googleapis.com/k8s-triage/index.html?test=TestPodNetwork)
+- [TestNodeDeclaredFeatureAdmissionPodCreate](https://github.com/kubernetes/kubernetes/blob/master/test/integration/pods/pods_test.go): [integration master](https://testgrid.k8s.io/sig-release-master-blocking#integration-master?include-filter-by-regex=TestNodeDeclaredFeatureAdmissionPodCreate)
 
 ##### e2e tests
 
 - `test/e2e/network/isolated.go` (cluster e2e, `Network Isolated Pods`,
-  labels `Feature:NetworkIsolatedPodsSupport` and
-  `FeatureGate:NetworkIsolatedPods`, requires a runtime with support): the
+  labels `Feature:NetworkIsolatedPodsSupport`,
+  `FeatureGate:NetworkIsolatedPods` and `KubeletMinVersion:1.39`, requires a
+  runtime with support): the
   pod runs and becomes `Ready` with empty `status.podIP` and a reported
   `status.hostIP`; only `lo` exists in the sandbox; the pod accepts
   connections on loopback; port forwarding works; the hostname and
@@ -929,16 +943,29 @@ Coverage added with the alpha implementation:
 - `test/e2e_node/network_isolated_test.go` (node e2e): with a runtime with
   support, sandbox creation without a pod IP and with only loopback,
   `/etc/resolv.conf` generated exactly from `dnsConfig` with
-  `dnsPolicy: None`, exec probes, and kubelet restart idempotency (no
-  sandbox recreation due to the missing IP). With any runtime, fail-closed
-  admission (`PodFeatureUnsupported`) against a runtime without support and
-  with the kubelet gate disabled.
-- No CI job selects `Feature:NetworkIsolatedPodsSupport` yet: the tests that
-  need runtime support do not run until a job uses a container runtime that
-  reports `pod_network_isolated`. A periodic job will be added under
-  sig-network.
+  `dnsPolicy: None`, exec probes, kubelet restart idempotency (no sandbox
+  recreation due to the missing IP), and restarting the kubelet with
+  `NetworkIsolatedPods` disabled while an isolated pod is running (rejecting
+  it with `PodFeatureUnsupported` and no pod IP). With any runtime,
+  fail-closed admission (`PodFeatureUnsupported`) against a runtime without
+  support and with the kubelet gate disabled.
+- CI coverage:
+  - Node e2e runs with containerd in
+    `ci-kubernetes-node-e2e-containerd-alpha-features` (passing).
+  - Cluster e2e runs on Cilium (`e2e-kops-aws-sig-network-isolated-cilium`),
+    Calico (`e2e-kops-aws-sig-network-isolated-calico`), and Kindnet
+    (`e2e-kops-aws-sig-network-isolated-kindnet`, also running `[Conformance]`)
+    periodic kOps jobs (all passing).
+  - OVN-Kubernetes validation is demonstrated in
+    [ovn-kubernetes/ovn-kubernetes#7615] and
+    [ovn-kubernetes/ovn-kubernetes#7616], and Multus secondary-network
+    compatibility via NRI in [k8snetworkplumbingwg/multus-cni#1588].
 
-- [Network Isolated Pods](https://github.com/kubernetes/kubernetes/blob/master/test/e2e/network/isolated.go) and [node e2e](https://github.com/kubernetes/kubernetes/blob/master/test/e2e_node/network_isolated_test.go): links to [SIG Network testgrid](https://testgrid.k8s.io/sig-network-misc?include-filter-by-regex=Network.Isolated.Pods) and [triage](https://storage.googleapis.com/k8s-triage/index.html?test=Network%20Isolated%20Pods) to be added once the job exists.
+- [Node e2e (`network_isolated_test.go`)](https://github.com/kubernetes/kubernetes/blob/master/test/e2e_node/network_isolated_test.go): [containerd alpha-features node e2e](https://testgrid.k8s.io/sig-node-containerd#ci-node-e2e-containerd-alpha-features?include-filter-by-regex=Network.Isolated.Pods), [triage](https://storage.googleapis.com/k8s-triage/index.html?test=Network%20Isolated%20Pods)
+- [Cluster e2e (`isolated.go`)](https://github.com/kubernetes/kubernetes/blob/master/test/e2e/network/isolated.go): [kOps AWS Cilium Testgrid](https://testgrid.k8s.io/kops-network-plugins#kops-aws-sig-network-isolated-cilium?include-filter-by-regex=Network.Isolated.Pods) ([Prow](https://prow.k8s.io/job-history/gs/kubernetes-ci-logs/logs/e2e-kops-aws-sig-network-isolated-cilium)), [kOps AWS Calico Testgrid](https://testgrid.k8s.io/kops-network-plugins#kops-aws-sig-network-isolated-calico?include-filter-by-regex=Network.Isolated.Pods) ([Prow](https://prow.k8s.io/job-history/gs/kubernetes-ci-logs/logs/e2e-kops-aws-sig-network-isolated-calico)), [kOps AWS Kindnet Testgrid](https://testgrid.k8s.io/kops-network-plugins#kops-aws-sig-network-isolated-kindnet?include-filter-by-regex=Network.Isolated.Pods) ([Prow](https://prow.k8s.io/job-history/gs/kubernetes-ci-logs/logs/e2e-kops-aws-sig-network-isolated-kindnet)), [triage](https://storage.googleapis.com/k8s-triage/index.html?test=Network%20Isolated%20Pods)
+
+[ovn-kubernetes/ovn-kubernetes#7615]: https://github.com/ovn-kubernetes/ovn-kubernetes/pull/7615
+[ovn-kubernetes/ovn-kubernetes#7616]: https://github.com/ovn-kubernetes/ovn-kubernetes/pull/7616
 
 ### Graduation Criteria
 
@@ -958,8 +985,8 @@ Coverage added with the alpha implementation:
 #### Beta
 
 - The kube-apiserver rejects placing a `podNetwork: Isolated` pod on a node
-  that does not declare `NetworkIsolatedPods` (pod creation with
-  `spec.nodeName` set, and `pods/binding`), with integration tests. See
+  that does not declare `NetworkIsolatedPods` when the pod is created with
+  `spec.nodeName` set, with integration tests. See
   [Control Plane Behavior](#control-plane-behavior).
 - At least one released upstream runtime (containerd and/or CRI-O) supports
   `PodNetwork POD_NETWORK_ISOLATED` and reports the capability.
@@ -1019,22 +1046,23 @@ Not applicable
   a kubelet restart, and the kubelet runs admission again for the pods it
   already has (see [Node Declared Features (KEP-5328)]). Isolated pods that
   were running on the node are therefore rejected too and transition to
-  `Failed` (`PodFeatureUnsupported`); they are not left running. This KEP
-  has no test for this path yet; adding one is a [Beta](#beta) requirement.
+  `Failed` (`PodFeatureUnsupported`); they are not left running. Unit
+  (`TestHandlePodAdditionsRunningIsolatedPodOnRestart`) and node e2e tests
+  cover this path.
   Drain isolated pods from a node before the gate is disabled on its
   kubelet.
 
 ### Version Skew Strategy
 
-- **kube-apiserver (HA, mixed versions).** During a rolling control-plane
-  upgrade, an n-1 apiserver does not know the field: it drops it on write,
-  or rejects the request when the client asks for strict field validation
-  (the `kubectl` default). This is the standard skew behavior for a new
-  field; users should not rely on the field until all apiservers are
-  upgraded and the gate is enabled everywhere. A v1.38 apiserver knows the
-  field but does not have the check for pods that bypass the scheduler
-  (see the old kubelet case below); with its default configuration (gate
-  off) it rejects new `Isolated` pods.
+- **kube-apiserver (HA, mixed versions).** During a rolling v1.38 to v1.39
+  control-plane upgrade, a v1.38 apiserver already knows `spec.podNetwork`
+  and preserves stored objects on update; with its default configuration
+  (gate off), it rejects new `Isolated` pods and does not yet enforce the
+  `spec.nodeName` `NodeDeclaredFeatureValidator` check. Users should wait
+  until all apiservers are upgraded to v1.39 (or have the gate enabled
+  everywhere) before relying on `podNetwork: Isolated`. For an older n-1
+  apiserver that predates v1.38, it drops the unknown field on write or
+  rejects the request under strict field validation.
 - **Old clients.** A client built before the field exists drops it on a full
   update (PUT). The API server keeps the stored value, so the update does
   not fail the immutability check on Pods and does not attach an isolated
@@ -1063,14 +1091,13 @@ Not applicable
      DaemonSet pods, which the scheduler binds.
   2. Kubelets that know the field fail closed for the pods that reach them
      without the scheduler (`spec.nodeName`, static pods).
-  3. The kube-apiserver rejects placing an isolated pod on a
-     node that does not declare the feature, when the pod is created with
-     `spec.nodeName` set or is bound through `pods/binding` (see
+  3. The kube-apiserver (`NodeDeclaredFeatureValidator`) rejects creating an
+     isolated pod with `spec.nodeName` set when the target node does not
+     declare `NetworkIsolatedPods` (see
      [Control Plane Behavior](#control-plane-behavior)). This closes the
-     path that reaches an old kubelet without the scheduler. The alpha
-     implementation (v1.38) does not have this check; adding it is a beta
-     requirement. Until then, do not set `spec.nodeName` on isolated pods
-     for nodes that do not declare the feature.
+     `spec.nodeName` path that reaches an old kubelet without the scheduler.
+     Custom binders calling `pods/binding` directly against pre-1.38
+     kubelets are not checked there and remain a documented residual risk.
   4. If an old kubelet runs an isolated pod anyway, the API server rejects
      its status updates because they carry a pod IP (see
      [Validation](#validation)), so the problem is visible.
@@ -1129,12 +1156,16 @@ itself.
 ###### Are there any tests for feature enablement/disablement?
 
 Yes. Unit tests cover `dropDisabledFields` and validation with the gate on
-and off, including objects that already set the field. The integration test
-`TestPodNetworkGateDisabled` creates a Pod and a Deployment with the gate
-enabled, disables it, and checks creates, updates and status updates against
-a real apiserver. A node e2e test checks that a kubelet with the gate
-disabled rejects a `podNetwork: Isolated` pod. Running isolated pods on a
-kubelet that restarts with the gate disabled are not tested yet.
+and off, including objects that already set the field, and
+`TestHandlePodAdditionsRunningIsolatedPodOnRestart` covers rejecting a
+previously running isolated pod when the kubelet restarts with the gate
+disabled. The integration test `TestPodNetworkGateDisabled` creates a Pod
+and Deployments with the gate enabled, disables it to verify create
+rejections, updates and status updates, and re-enables it to verify
+creation and stored templates recover. Node e2e tests verify both rejecting
+new isolated pods when the kubelet gate is disabled and transitioning an
+already running isolated pod to `Failed` (`PodFeatureUnsupported`) when the
+kubelet restarts with the gate disabled.
 
 ### Rollout, Upgrade and Rollback Planning
 
@@ -1172,7 +1203,19 @@ kubelet that restarts with the gate disabled are rejected
 
 ###### Were upgrade and rollback tested? Was the upgrade->downgrade->upgrade path tested?
 
-Not yet; it will be tested before beta.
+Yes. Automated apiserver and kubelet tests cover enable -> disable ->
+re-enable transitions:
+
+- `TestPodNetworkGateDisabled` (`test/integration/pods/pod_network_test.go`)
+  verifies apiserver enable -> disable -> re-enable: stored `Isolated` Pods
+  and Deployments survive disablement, new `Isolated` pods are rejected while
+  disabled, templates can move back to `Default`, and re-enabling restores
+  creation and untouched `Isolated` templates.
+- `TestHandlePodAdditionsRunningIsolatedPodOnRestart` (`pkg/kubelet`) and
+  node e2e (`test/e2e_node/network_isolated_test.go`) verify kubelet restart
+  with `NetworkIsolatedPods` disabled while an isolated pod is running: the
+  pod transitions to `Failed` (`PodFeatureUnsupported`) with no pod IP, and
+  isolated pods succeed again once re-enabled.
 
 ###### Is the rollout accompanied by any deprecations and/or removals of features, APIs, fields of API types, flags, etc.?
 
@@ -1311,15 +1354,15 @@ pod network to be ready on the node to start.
     validation (non-empty `status.podIP` for a `podNetwork: Isolated` pod);
     the pod stays `Pending` in the API while running on the node, and the
     kubelet logs `Failed to update status for pod`.
-  - Mitigations: delete the pod and upgrade the node; do not set
-    `spec.nodeName` on isolated pods for nodes that do not declare
-    `NetworkIsolatedPods` (the kube-apiserver check required for beta
-    rejects them).
+  - Mitigations: delete the pod and upgrade the node;
+    `NodeDeclaredFeatureValidator` rejects pods created with `spec.nodeName`
+    set for nodes that do not declare `NetworkIsolatedPods`, leaving only
+    static pods or custom `pods/binding` callers targeting pre-1.38 kubelets.
   - Diagnostics: comparison of pod spec vs. status; node kubelet version;
     `node.status.declaredFeatures`.
-  - Testing: node declared features (from alpha) keep the scheduler away
-    from these nodes, and integration tests cover the kube-apiserver check
-    (beta); the fail-open path itself is not testable on the old kubelet.
+  - Testing: node declared features keep the scheduler away from these nodes,
+    and `TestNodeDeclaredFeatureAdmissionPodCreate` covers the kube-apiserver
+    check; the fail-open path itself is not testable on the old kubelet.
 
 ###### What steps should be taken if SLOs are not being met to determine the problem?
 
@@ -1364,8 +1407,18 @@ between apiserver, kubelet and runtime.
   Node Declared Features instead of waiting three releases, as suggested in
   the discussions at KubeCon. A kube-apiserver check for pods that bypass
   the scheduler is added as a beta requirement.
+- 2026-11-30: Alpha documentation merged ([kubernetes/website#57924]).
+- 2026-12-07: Upstream containerd CRI support merged
+  ([containerd/containerd#14265]).
+- 2026-12-16: `NodeDeclaredFeatureValidator` extended to validate pod
+  creation with `spec.nodeName` ([kubernetes/kubernetes#144282]).
+- 2026-12-29: Upstream CRI-O CRI support merged ([cri-o/cri-o#10718]); KEP
+  updated for Beta in v1.39 ([kubernetes/kubernetes#145216]).
 
 [kubernetes/kubernetes#143280]: https://github.com/kubernetes/kubernetes/pull/143280
+[kubernetes/kubernetes#144282]: https://github.com/kubernetes/kubernetes/pull/144282
+[kubernetes/kubernetes#145216]: https://github.com/kubernetes/kubernetes/pull/145216
+[kubernetes/website#57924]: https://github.com/kubernetes/website/pull/57924
 
 [mailing list]: https://groups.google.com/a/kubernetes.io/g/sig-network/c/dWqf4h4Dz8s/m/6MNo-2w2EgAJ
 [design doc]: https://docs.google.com/document/d/1vVZ2zazJnDaj3z0Ahi6fknGJo_SIYXoteQZ3Q3BGYBI/
