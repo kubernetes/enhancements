@@ -4,3 +4,5 @@
 kep-number: 5040
 disabled:
   approver: "@jpbetz"
+removed:
+  approver: "@jpbetz"
