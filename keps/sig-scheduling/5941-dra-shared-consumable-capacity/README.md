@@ -111,7 +111,7 @@ At a high level:
 1. A driver publishes `sharedCounters` with `Counter` entries that may include `consumptionPolicy` (default, valid range, `validValues`).
 2. Each allocatable device references the shared counter set(s) it draws from via `consumesCounters`, using `valueFrom.capacityName` to map capacity request keys to counters.
 3. A claim requests capacity using existing `capacity.requests` fields.
-4. During allocation, the scheduler resolves the `valueFrom` mappings, checks and consumes the requested amount from all relevant counter sets (device-specific static `value` and/or shared `valueFrom`), rejecting candidates that would exceed any counter limit, and persists the resolved amounts in `consumedCounters` on the claim allocation result.
+4. During allocation, the scheduler resolves the `valueFrom` mappings, checks and consumes the requested amount from all relevant counter sets (device-specific static `value` and/or shared `valueFrom`), rejecting candidates that would exceed any counter limit, and persists the resolved `valueFrom` amounts in `consumedCounters` on the claim allocation result.
 
 ### User Stories
 
@@ -175,7 +175,7 @@ This KEP extends existing DRA types. `sharedCounters` and `consumesCounters` are
 
 3. **`CounterValueFrom`**: `valueFrom.capacityName` is the device capacity name that users set in `capacity.requests`. If `capacityName` has no domain prefix, the ResourceSlice `driver` name is used as the domain when matching claim requests.
 
-4. **`DeviceRequestAllocationResult.consumedCounters`**: a persisted snapshot of the resolved consumption per counter set (`CounterSetConsumption`: `counterSet` plus `counters` quantity map). Maximum two counter sets, matching the existing per-device `consumesCounters` limit. Gated by `DRASharedConsumableCapacity`.
+4. **`DeviceRequestAllocationResult.consumedCounters`**: a persisted snapshot of the resolved `valueFrom` consumption per counter set (`CounterSetConsumption`: `counterSet` plus `counters` quantity map). Maximum two counter sets, matching the existing per-device `consumesCounters` limit. Gated by `DRASharedConsumableCapacity`.
 
 The JSON/YAML field names on ResourceSlice objects stay compatible: existing `value`-only `consumesCounters` entries remain valid. The new Go type `CounterRequirement` is an API-package change, not a wire-format break.
 
@@ -291,7 +291,7 @@ For each candidate device allocation:
 3. Include static `value` consumption from the same device when checking remaining budget.
 4. Reject the candidate if any counter set would exceed available capacity, or if `consumptionPolicy` is violated.
 5. Tentatively account consumption during in-progress claim allocation to avoid internal over-commit.
-6. Persist the resolved amounts on `DeviceRequestAllocationResult.consumedCounters`.
+6. Persist the resolved `valueFrom` amounts on `DeviceRequestAllocationResult.consumedCounters`. Fixed `value` amounts are not persisted.
 
 This behavior allows one shared counter set to mix:
 
@@ -300,11 +300,15 @@ This behavior allows one shared counter set to mix:
 
 ### Allocation status snapshot
 
-When `DRASharedConsumableCapacity` is enabled, the scheduler does **not** recompute already-allocated consumption from live ResourceSlice `consumesCounters` / `consumptionPolicy` definitions. It subtracts `status.allocation.devices.results[].consumedCounters` for allocated claims in the same pool.
+When `DRASharedConsumableCapacity` is enabled, the scheduler subtracts `status.allocation.devices.results[].consumedCounters` for allocated claims in the same pool. These snapshots hold only the `valueFrom` amounts, after `consumptionPolicy` is applied. A recorded amount still counts if the device is no longer published. Amounts for a counter set or counter that no longer exists are skipped.
 
-That makes accounting independent of later driver updates to `valueFrom`, `consumptionPolicy`, or counter-set membership. Without the snapshot, a ResourceSlice republish could change how much an already-running allocation is charged, causing false exhaustion or over-commit after a scheduler restart.
+That makes request-driven accounting independent of later driver updates to `valueFrom`, `consumptionPolicy`, or counter-set membership. Without the snapshot, a ResourceSlice republish could change how much an already-running allocation is charged for its request, causing false exhaustion or over-commit after a scheduler restart.
 
 The DynamicResources plugin therefore includes allocated ResourceClaims (not only allocated device IDs) in the allocated-state gather path when the gate is on.
+
+Fixed `value` consumption is not recorded. For each allocated device in the current ResourceSlices, the scheduler resolves it again with the current `consumptionPolicy` of the counter and counts it once per device, no matter how many allocations share the device, even if the result violates the policy limits. A device that is no longer published does not count.
+
+An allocation result with admin access is not counted: its snapshot is skipped, and it does not make the device count as allocated.
 
 ### Feature gate
 
@@ -396,7 +400,7 @@ The recommended enablement / upgrade sequence:
 2. **Update the DRA driver** to publish `consumptionPolicy` on shared counters and `valueFrom` in `consumesCounters`.
    From this point on, the scheduler enforces shared counter accounting for devices using `valueFrom`.
 
-**Why this order**: when the gate is OFF on the apiserver, `consumptionPolicy`, `valueFrom`, and `consumedCounters` are stripped from writes to objects that did not already store them (standard gated-field in-use preservation). A driver that publishes `consumptionPolicy`/`valueFrom` before the gate is enabled will see them silently dropped; enabling the gate later does not retroactively restore them, and the driver must republish. Allocations created while the gate was off have no `consumedCounters` snapshot; after enablement those allocations do not charge shared counters until they are recreated.
+**Why this order**: when the gate is OFF on the apiserver, `consumptionPolicy`, `valueFrom`, and `consumedCounters` are stripped from writes to objects that did not already store them (standard gated-field in-use preservation). A driver that publishes `consumptionPolicy`/`valueFrom` before the gate is enabled will see them silently dropped; enabling the gate later does not retroactively restore them, and the driver must republish. Allocations created while the gate was off have no `consumedCounters` snapshot; after enablement those allocations do not charge any `valueFrom` amounts until they are recreated.
 
 **Recommended downgrade / disablement order**: reverse of upgrade — update the DRA driver first (remove the new fields), then disable the gate on scheduler and apiserver.
 
@@ -439,7 +443,7 @@ New allocations do not write `consumedCounters`. Request-driven shared-counter a
 
 Request-driven accounting resumes for **new** allocations after kube-apiserver and kube-scheduler restart with the gate on, and after the DRA driver is publishing `consumptionPolicy` / `valueFrom` again. Enabling the gate does not retroactively restore fields that were stripped from objects written while the gate was off; the driver must republish those ResourceSlices.
 
-Yes, accounting can be wrong for the disable window. The scheduler only subtracts `status.allocation.devices.results[].consumedCounters`; it does not reconstruct consumption from live ResourceSlices.
+Yes, accounting can be wrong for the disable window. For `valueFrom` consumption, the scheduler only subtracts `status.allocation.devices.results[].consumedCounters`; it does not reconstruct it from live ResourceSlices.
 
 - Claims allocated while the feature was on keep charging the shared counters if their snapshot is still present.
 - Claims allocated while the feature was off have no snapshot, so after re-enablement they consume **zero** from request-driven shared counters until the claim is recreated. That under-counts usage and can over-allocate the parent shared capacity.
@@ -484,12 +488,12 @@ No.
 ###### How can an operator determine if the feature is in use by workloads?
 
 - API inspection of `ResourceSlice` objects containing `sharedCounters` with `consumptionPolicy` and devices with `valueFrom` in `consumesCounters`.
-- API inspection of `ResourceClaim.status.allocation.devices.results[].consumedCounters` for resolved shared-counter consumption.
+- API inspection of `ResourceClaim.status.allocation.devices.results[].consumedCounters` for resolved `valueFrom` consumption. Fixed `value` consumption is not recorded there.
 
 ###### How can someone using this feature know that it is working for their instance?
 
 - [x] API .status
-  - Other field: `ResourceClaim.status.allocation.devices.results[].consumedCounters` records the resolved shared-counter consumption snapshot used for later accounting
+  - Other field: `ResourceClaim.status.allocation.devices.results[].consumedCounters` records the resolved `valueFrom` consumption used for later accounting
 - [ ] Events
   - Event Reason:
 - [ ] Other
@@ -588,7 +592,7 @@ Like other scheduler features, new allocations cannot be completed while require
 - 2026-07-21: Alpha implementation: split `Counter` into `SharedCounter`/`ConsumeCounter`, persist `consumedCounters` on ResourceClaim allocation status, add unit/integration/e2e coverage.
 - 2026-09-22: Retarget alpha to Kubernetes v1.38.
 - 2026-09-28: Expand disable/re-enable accounting and admin recovery in the production readiness review.
-- 2026-11-16: Alpha implementation merged in kubernetes/kubernetes#140084. During its review, `SharedCounter` went back to `Counter`, `ConsumeCounter` became `CounterRequirement`, and `requestPolicy` on counters became `consumptionPolicy`, which also applies to fixed `value` consumption.
+- 2026-11-16: Alpha implementation merged in kubernetes/kubernetes#140084. During its review, `SharedCounter` went back to `Counter`, `ConsumeCounter` became `CounterRequirement`, and `requestPolicy` on counters became `consumptionPolicy`, which also applies to fixed `value` consumption. `consumedCounters` records only `valueFrom` amounts.
 
 ## Drawbacks
 
