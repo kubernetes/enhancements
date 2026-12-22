@@ -3,6 +3,7 @@ kep-number: 2712
 authors:
   - "mrunalp"
   - "bobbypage"
+  - "wzshiming"
 owning-sig: sig-node
 status: implementable
 creation-date: 2021-05-11
@@ -12,18 +13,23 @@ reviewers:
 approvers:
   - "@derekwaynecarr"
 
+see-also:
+  - "/keps/sig-node/2000-graceful-node-shutdown"
+  - "/keps/sig-windows/4802-windows-node-shutdown"
+
 # The target maturity stage in the current dev cycle for this KEP.
-stage: beta
+stage: stable
 
 # The most recent milestone for which work toward delivery of this KEP has been
 # done. This can be the current (upcoming) milestone, if it is being actively
 # worked on.
-latest-milestone: "v1.24"
+latest-milestone: "v1.39"
 
 # The milestone at which this feature was, or is targeted to be, at each stage.
 milestone:
   alpha: "v1.23"
   beta: "v1.24"
+  stable: "v1.39"
 
 # The following PRR answers are required at alpha release
 # List the feature gate name and the components for which it must be enabled
@@ -31,8 +37,9 @@ feature-gates:
   - name: GracefulNodeShutdownBasedOnPodPriority
     components:
       - kubelet
-disable-supported: true
+disable-supported: false
 
 # The following PRR answers are required at beta release
 metrics:
-  - "N/A"
+  - kubelet_graceful_shutdown_start_time_seconds
+  - kubelet_graceful_shutdown_end_time_seconds
