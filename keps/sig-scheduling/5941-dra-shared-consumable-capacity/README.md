@@ -71,7 +71,7 @@ However, there is no upstream mechanism that combines both capabilities so that:
 - multiple related devices can consume from one shared parent-scoped capacity pool, and
 - the consumed amount is determined by the request at allocation time.
 
-This KEP proposes extending the existing DRA `sharedCounters` with `requestPolicy` support and adding a `valueFrom` mapping in `consumesCounters`, so that multiple related devices can consume request-driven amounts from shared counter sets during allocation, with scheduler accounting that prevents aggregate over-allocation.
+This KEP proposes extending the existing DRA `sharedCounters` with `consumptionPolicy` support and adding a `valueFrom` mapping in `consumesCounters`, so that multiple related devices can consume request-driven amounts from shared counter sets during allocation, with scheduler accounting that prevents aggregate over-allocation.
 
 The proposal is generic and applies to multiple hardware models. SR-IOV VF bandwidth accounting is one motivating use case, but not the only target.
 
@@ -104,11 +104,11 @@ This causes either over-advertisement, rigid static partitioning, or custom out-
 
 ## Proposal
 
-Extend the existing `sharedCounters` in `ResourceSlice` with `requestPolicy` support, and add a `valueFrom` mapping to `consumesCounters` so that devices can map inbound capacity requests to shared counters. Reuse existing `ResourceClaim` request syntax for capacity requests, with scheduler accounting performed against referenced shared counter sets.
+Extend the existing `sharedCounters` in `ResourceSlice` with `consumptionPolicy` support, and add a `valueFrom` mapping to `consumesCounters` so that devices can map inbound capacity requests to shared counters. Reuse existing `ResourceClaim` request syntax for capacity requests, with scheduler accounting performed against referenced shared counter sets.
 
 At a high level:
 
-1. A driver publishes `sharedCounters` with `SharedCounter` entries that may include `requestPolicy` (default, valid range, `validValues`).
+1. A driver publishes `sharedCounters` with `Counter` entries that may include `consumptionPolicy` (default, valid range, `validValues`).
 2. Each allocatable device references the shared counter set(s) it draws from via `consumesCounters`, using `valueFrom.capacityName` to map capacity request keys to counters.
 3. A claim requests capacity using existing `capacity.requests` fields.
 4. During allocation, the scheduler resolves the `valueFrom` mappings, checks and consumes the requested amount from all relevant counter sets (device-specific static `value` and/or shared `valueFrom`), rejecting candidates that would exceed any counter limit, and persists the resolved amounts in `consumedCounters` on the claim allocation result.
@@ -167,19 +167,19 @@ See also: [kubernetes/enhancements#5491](https://github.com/kubernetes/enhanceme
 
 ### API additions
 
-This KEP extends existing DRA types. `sharedCounters` and `consumesCounters` are already beta (`+k8s:beta(since: "1.37")`) behind `DRAPartitionableDevices`. The previous shared `Counter` type is split so definition and consumption no longer share one struct:
+This KEP extends existing DRA types. `sharedCounters` and `consumesCounters` are already beta (`+k8s:beta(since: "1.37")`) behind `DRAPartitionableDevices`. `consumesCounters` no longer uses the `Counter` type, so definition and consumption no longer share one struct:
 
-1. **`SharedCounter`** (used in `CounterSet.counters` / `sharedCounters`): keeps required `value` and gains an optional `requestPolicy`. `requestPolicy` reuses the existing `CapacityRequestPolicy` type from consumable capacity (default, `validRange`, `validValues`). If `requestPolicy` is unset, a `valueFrom` mapping consumes the requested amount as-is, or the full counter `value` when the claim omits that capacity key.
+1. **`Counter`** (used in `CounterSet.counters` / `sharedCounters`): keeps required `value` and gains an optional `consumptionPolicy`. `consumptionPolicy` reuses the existing `CapacityRequestPolicy` type from consumable capacity (default, `validRange`, `validValues`). If `consumptionPolicy` is unset, a `valueFrom` mapping consumes the requested amount as-is, or the full counter `value` when the claim omits that capacity key.
 
-2. **`ConsumeCounter`** (used in `DeviceCounterConsumption.counters` / `consumesCounters`): `value` becomes optional. Exactly one of `value` (static consumption, existing behavior) or `valueFrom` (request-driven consumption) must be set. Existing objects that set `value` continue to work unchanged.
+2. **`CounterRequirement`** (used in `DeviceCounterConsumption.counters` / `consumesCounters`): `value` becomes optional. Exactly one of `value` (static consumption, existing behavior) or `valueFrom` (request-driven consumption) must be set. Existing objects that set `value` continue to work unchanged.
 
 3. **`CounterValueFrom`**: `valueFrom.capacityName` is the device capacity name that users set in `capacity.requests`. If `capacityName` has no domain prefix, the ResourceSlice `driver` name is used as the domain when matching claim requests.
 
 4. **`DeviceRequestAllocationResult.consumedCounters`**: a persisted snapshot of the resolved consumption per counter set (`CounterSetConsumption`: `counterSet` plus `counters` quantity map). Maximum two counter sets, matching the existing per-device `consumesCounters` limit. Gated by `DRASharedConsumableCapacity`.
 
-The JSON/YAML field names on ResourceSlice objects stay compatible: existing `value`-only `consumesCounters` entries remain valid. The Go type rename (`Counter` → `SharedCounter` / `ConsumeCounter`) is an API-package change, not a wire-format break.
+The JSON/YAML field names on ResourceSlice objects stay compatible: existing `value`-only `consumesCounters` entries remain valid. The new Go type `CounterRequirement` is an API-package change, not a wire-format break.
 
-Example `ResourceSlice` with shared counter request policy:
+Example `ResourceSlice` with a shared counter consumption policy:
 
 ```yaml
 apiVersion: resource.k8s.io/v1
@@ -197,7 +197,7 @@ spec:
     counters:
       bandwidth:
         value: "100G"
-        requestPolicy:
+        consumptionPolicy:
           default: "1G"
           validRange:
             min: "1M"
@@ -271,25 +271,25 @@ status:
             bandwidth: "10G"
 ```
 
-The `capacity.requests` key `resource-driver.example.com/bandwidth` matches the `capacityName` declared in the device's `consumesCounters[].counters[].valueFrom`. When the scheduler allocates `vf-0` or `vf-1` for this claim, it resolves that mapping and subtracts 10G from the shared `pf-0-counter-set` bandwidth counter (100G total), subject to the `requestPolicy` defined on the counter set. The resolved 10G is written to `status.allocation.devices.results[].consumedCounters`.
+The `capacity.requests` key `resource-driver.example.com/bandwidth` matches the `capacityName` declared in the device's `consumesCounters[].counters[].valueFrom`. When the scheduler allocates `vf-0` or `vf-1` for this claim, it resolves that mapping and subtracts 10G from the shared `pf-0-counter-set` bandwidth counter (100G total), subject to the `consumptionPolicy` defined on the counter set. The resolved 10G is written to `status.allocation.devices.results[].consumedCounters`.
 
 Key points:
 
 - ResourceSlice objects that already use static `value` in `consumesCounters` remain valid.
-- `requestPolicy` on a `SharedCounter` defines how request values are validated and defaulted. It is optional.
-- `valueFrom.capacityName` on a `ConsumeCounter` maps a `capacity.requests` key to the counter, making consumption request-driven rather than static.
+- `consumptionPolicy` on a `Counter` defines how the consumed amount is defaulted, rounded and validated, for both `value` and `valueFrom` consumption. It is optional.
+- `valueFrom.capacityName` on a `CounterRequirement` maps a `capacity.requests` key to the counter, making consumption request-driven rather than static.
 - Making `valueFrom` a struct allows future extensions (e.g. multipliers or transformations) without further API changes.
 - Claims continue to use existing `capacity.requests` fields.
-- Mixed static and request-driven consumption is supported across devices that share a counter set (one device may use `value`, another `valueFrom` on the same counter). A single `ConsumeCounter` entry cannot set both.
+- Mixed static and request-driven consumption is supported across devices that share a counter set (one device may use `value`, another `valueFrom` on the same counter). A single `CounterRequirement` entry cannot set both.
 
 ### Allocation behavior
 
 For each candidate device allocation:
 
 1. Resolve all `valueFrom` mappings on the candidate device's `consumesCounters` to determine which capacity request keys feed into which shared counters (`capacityName` matching, including driver-domain defaulting).
-2. For each resolved counter, apply the counter's `requestPolicy` (if set) to compute the consumed amount (defaulting/rounding/range/`validValues` rules). If the claim omits the capacity key, use `requestPolicy.default` when present, otherwise the full shared counter `value`.
+2. For each counter that the device consumes, apply the counter's `consumptionPolicy` (if set) to compute the consumed amount (defaulting/rounding/range/`validValues` rules). For a fixed `value`, only the rounding and the limits of the policy apply, and the default is not used. If the claim omits the capacity key of a `valueFrom` mapping, use `consumptionPolicy.default` when present, otherwise the full shared counter `value`.
 3. Include static `value` consumption from the same device when checking remaining budget.
-4. Reject the candidate if any counter set would exceed available capacity, or if `requestPolicy` is violated.
+4. Reject the candidate if any counter set would exceed available capacity, or if `consumptionPolicy` is violated.
 5. Tentatively account consumption during in-progress claim allocation to avoid internal over-commit.
 6. Persist the resolved amounts on `DeviceRequestAllocationResult.consumedCounters`.
 
@@ -300,9 +300,9 @@ This behavior allows one shared counter set to mix:
 
 ### Allocation status snapshot
 
-When `DRASharedConsumableCapacity` is enabled, the scheduler does **not** recompute already-allocated consumption from live ResourceSlice `consumesCounters` / `requestPolicy` definitions. It subtracts `status.allocation.devices.results[].consumedCounters` for allocated claims in the same pool.
+When `DRASharedConsumableCapacity` is enabled, the scheduler does **not** recompute already-allocated consumption from live ResourceSlice `consumesCounters` / `consumptionPolicy` definitions. It subtracts `status.allocation.devices.results[].consumedCounters` for allocated claims in the same pool.
 
-That makes accounting independent of later driver updates to `valueFrom`, `requestPolicy`, or counter-set membership. Without the snapshot, a ResourceSlice republish could change how much an already-running allocation is charged, causing false exhaustion or over-commit after a scheduler restart.
+That makes accounting independent of later driver updates to `valueFrom`, `consumptionPolicy`, or counter-set membership. Without the snapshot, a ResourceSlice republish could change how much an already-running allocation is charged, causing false exhaustion or over-commit after a scheduler restart.
 
 The DynamicResources plugin therefore includes allocated ResourceClaims (not only allocated device IDs) in the allocated-state gather path when the gate is on.
 
@@ -320,7 +320,7 @@ Dependencies (must also be enabled):
 
 Components:
 
-- kube-apiserver (field enablement/validation for `requestPolicy`, `valueFrom`, and `consumedCounters`)
+- kube-apiserver (field enablement/validation for `consumptionPolicy`, `valueFrom`, and `consumedCounters`)
 - kube-scheduler (allocator accounting and snapshot gather)
 
 ### Test Plan
@@ -334,23 +334,23 @@ Components:
 #### Unit tests
 
 - API validation:
-  - valid/invalid `requestPolicy` on `SharedCounter` definitions
-  - valid/invalid `valueFrom` references in `ConsumeCounter` (exactly one of `value` or `valueFrom`; required `capacityName`)
-  - feature-gate drop of `requestPolicy`, `valueFrom`, and `consumedCounters` when the gate is off
+  - valid/invalid `consumptionPolicy` on `Counter` definitions
+  - valid/invalid `valueFrom` references in `CounterRequirement` (exactly one of `value` or `valueFrom`; required `capacityName`)
+  - feature-gate drop of `consumptionPolicy`, `valueFrom`, and `consumedCounters` when the gate is off
 - Scheduler allocator:
   - aggregate accounting across multiple claims using `consumedCounters` snapshots
   - candidate rejection when a shared counter set would be exceeded
-  - `requestPolicy` handling (default/range/step/`validValues`)
+  - `consumptionPolicy` handling (default/range/step/`validValues`)
   - mixed accounting when some devices use static `value` and others use `valueFrom` on the same counter set
 
 - `k8s.io/dynamic-resource-allocation/structured/internal/experimental`: 2026-07-21 - allocator tests for `valueFrom` resolution, snapshot accounting, mixed static/request-driven consumption
-- `k8s.io/kubernetes/pkg/apis/resource/validation`: 2026-07-21 - ResourceSlice and ResourceClaim validation for `requestPolicy`, `valueFrom`, and `consumedCounters`
+- `k8s.io/kubernetes/pkg/apis/resource/validation`: 2026-07-21 - ResourceSlice and ResourceClaim validation for `consumptionPolicy`, `valueFrom`, and `consumedCounters`
 - `k8s.io/kubernetes/pkg/registry/resource/resourceslice`: 2026-07-21 - strategy tests for gated field drop
 - `k8s.io/kubernetes/pkg/scheduler/framework/plugins/dynamicresources`: 2026-07-21 - plugin tests with `DRASharedConsumableCapacity` enabled
 
 #### Integration tests
 
-- `test/integration/dra/shared_consumable_capacity.go`: scheduler allocation with `requestPolicy` and `valueFrom` under feature gate on/off.
+- `test/integration/dra/shared_consumable_capacity.go`: scheduler allocation with `consumptionPolicy` and `valueFrom` under feature gate on/off.
 - Gate off: `valueFrom` is dropped and devices remain allocatable (treated as zero static consumption).
 - Gate on: two claims that fit a shared budget of 2 succeed; a third remains pending; releasing the first claim allows the third to schedule.
 
@@ -391,24 +391,24 @@ Three components are involved: the kube-apiserver, the kube-scheduler, and the D
 The recommended enablement / upgrade sequence:
 
 1. **Enable the gate (`DRASharedConsumableCapacity`)** on kube-apiserver and kube-scheduler.
-   Until any driver publishes `requestPolicy` or `valueFrom` fields, this is a no-op for scheduling.
+   Until any driver publishes `consumptionPolicy` or `valueFrom` fields, this is a no-op for scheduling.
 
-2. **Update the DRA driver** to publish `requestPolicy` on shared counters and `valueFrom` in `consumesCounters`.
+2. **Update the DRA driver** to publish `consumptionPolicy` on shared counters and `valueFrom` in `consumesCounters`.
    From this point on, the scheduler enforces shared counter accounting for devices using `valueFrom`.
 
-**Why this order**: when the gate is OFF on the apiserver, `requestPolicy`, `valueFrom`, and `consumedCounters` are stripped from writes to objects that did not already store them (standard gated-field in-use preservation). A driver that publishes `requestPolicy`/`valueFrom` before the gate is enabled will see them silently dropped; enabling the gate later does not retroactively restore them, and the driver must republish. Allocations created while the gate was off have no `consumedCounters` snapshot; after enablement those allocations do not charge shared counters until they are recreated.
+**Why this order**: when the gate is OFF on the apiserver, `consumptionPolicy`, `valueFrom`, and `consumedCounters` are stripped from writes to objects that did not already store them (standard gated-field in-use preservation). A driver that publishes `consumptionPolicy`/`valueFrom` before the gate is enabled will see them silently dropped; enabling the gate later does not retroactively restore them, and the driver must republish. Allocations created while the gate was off have no `consumedCounters` snapshot; after enablement those allocations do not charge shared counters until they are recreated.
 
 **Recommended downgrade / disablement order**: reverse of upgrade — update the DRA driver first (remove the new fields), then disable the gate on scheduler and apiserver.
 
 ### Version Skew Strategy
 
-- **kube-apiserver**: Must be upgraded first to accept `requestPolicy` on `SharedCounter`, `valueFrom` on `ConsumeCounter`, and `consumedCounters` on allocation results.
+- **kube-apiserver**: Must be upgraded first to accept `consumptionPolicy` on `Counter`, `valueFrom` on `CounterRequirement`, and `consumedCounters` on allocation results.
 - **kube-scheduler**:
-  - A scheduler that understands this feature resolves `valueFrom` mappings, enforces `requestPolicy`, writes `consumedCounters`, and uses those snapshots for later accounting.
-  - An older scheduler ignores `requestPolicy`, `valueFrom`, and `consumedCounters`. Devices with `valueFrom` (no static `value`) are treated as consuming zero from the shared counter set, so placement may be overly permissive until the scheduler is upgraded.
-- **kubelet**: No changes required; kubelet does not interpret `requestPolicy`, `valueFrom`, or `consumedCounters`.
+  - A scheduler that understands this feature resolves `valueFrom` mappings, enforces `consumptionPolicy`, writes `consumedCounters`, and uses those snapshots for later accounting.
+  - An older scheduler ignores `consumptionPolicy`, `valueFrom`, and `consumedCounters`. Devices with `valueFrom` (no static `value`) are treated as consuming zero from the shared counter set, so placement may be overly permissive until the scheduler is upgraded.
+- **kubelet**: No changes required; kubelet does not interpret `consumptionPolicy`, `valueFrom`, or `consumedCounters`.
 - **DRA driver**:
-  - Drivers publish ResourceSlices with `requestPolicy` on shared counters and `valueFrom` in `consumesCounters`.
+  - Drivers publish ResourceSlices with `consumptionPolicy` on shared counters and `valueFrom` in `consumesCounters`.
   - A driver that publishes the new fields before the apiserver gate is enabled will see them silently dropped at write time.
 
 During version skew, the main risk is overly permissive scheduling by an older scheduler that does not enforce shared counter budgets. This is operationally acceptable as a transient state during rolling upgrade, similar to other DRA features.
@@ -431,13 +431,13 @@ Only for workloads and resources that use the new fields and request patterns. E
 
 ###### Can the feature be disabled once it has been enabled (i.e. can we roll back the enablement)?
 
-Yes, by disabling `DRASharedConsumableCapacity` and restarting kube-apiserver and kube-scheduler. Gated fields (`requestPolicy`, `valueFrom`, `consumedCounters`) are dropped on writes to objects that did not already store them. Objects that already had those fields keep them (standard API in-use preservation). Already running pods keep their devices.
+Yes, by disabling `DRASharedConsumableCapacity` and restarting kube-apiserver and kube-scheduler. Gated fields (`consumptionPolicy`, `valueFrom`, `consumedCounters`) are dropped on writes to objects that did not already store them. Objects that already had those fields keep them (standard API in-use preservation). Already running pods keep their devices.
 
 New allocations do not write `consumedCounters`. Request-driven shared-counter accounting is skipped. Devices with only `valueFrom` (no static `value`) are treated as consuming zero from the shared counter set.
 
 ###### What happens if we reenable the feature if it was previously rolled back?
 
-Request-driven accounting resumes for **new** allocations after kube-apiserver and kube-scheduler restart with the gate on, and after the DRA driver is publishing `requestPolicy` / `valueFrom` again. Enabling the gate does not retroactively restore fields that were stripped from objects written while the gate was off; the driver must republish those ResourceSlices.
+Request-driven accounting resumes for **new** allocations after kube-apiserver and kube-scheduler restart with the gate on, and after the DRA driver is publishing `consumptionPolicy` / `valueFrom` again. Enabling the gate does not retroactively restore fields that were stripped from objects written while the gate was off; the driver must republish those ResourceSlices.
 
 Yes, accounting can be wrong for the disable window. The scheduler only subtracts `status.allocation.devices.results[].consumedCounters`; it does not reconstruct consumption from live ResourceSlices.
 
@@ -446,7 +446,7 @@ Yes, accounting can be wrong for the disable window. The scheduler only subtract
 
 **Admin recovery:**
 
-1. Confirm the driver has republished ResourceSlices with `requestPolicy` and `valueFrom`.
+1. Confirm the driver has republished ResourceSlices with `consumptionPolicy` and `valueFrom`.
 2. Find allocated claims whose devices use `valueFrom` but `consumedCounters` is empty.
 3. Recreate those ResourceClaims (restart or replace the owning pods) so they are allocated again with a snapshot. There is no in-place backfill.
 4. Until that churn finishes, treat the shared parent budget as potentially over-committed.
@@ -483,7 +483,7 @@ No.
 
 ###### How can an operator determine if the feature is in use by workloads?
 
-- API inspection of `ResourceSlice` objects containing `sharedCounters` with `requestPolicy` and devices with `valueFrom` in `consumesCounters`.
+- API inspection of `ResourceSlice` objects containing `sharedCounters` with `consumptionPolicy` and devices with `valueFrom` in `consumesCounters`.
 - API inspection of `ResourceClaim.status.allocation.devices.results[].consumedCounters` for resolved shared-counter consumption.
 
 ###### How can someone using this feature know that it is working for their instance?
@@ -528,7 +528,7 @@ No fundamentally new call types are expected. It may increase processing per all
 
 ###### Will enabling / using this feature result in introducing new API types?
 
-No new top-level API types are expected. This proposal splits the previous `Counter` type into `SharedCounter` and `ConsumeCounter`, adds `CounterValueFrom`, and adds `CounterSetConsumption` on allocation results.
+No new top-level API types are expected. This proposal adds `CounterRequirement` for `consumesCounters` entries, adds `CounterValueFrom`, and adds `CounterSetConsumption` on allocation results.
 
 ###### Will enabling / using this feature result in any new calls to the cloud provider?
 
@@ -536,7 +536,7 @@ No.
 
 ###### Will enabling / using this feature result in increasing size or count of the existing API objects?
 
-Yes. `ResourceSlice` size may increase slightly due to `requestPolicy` on shared counters and `valueFrom` on device counter consumption entries. `ResourceClaim` status size increases by `consumedCounters` on each allocated device result (at most two counter sets per result).
+Yes. `ResourceSlice` size may increase slightly due to `consumptionPolicy` on shared counters and `valueFrom` on device counter consumption entries. `ResourceClaim` status size increases by `consumedCounters` on each allocated device result (at most two counter sets per result).
 
 ###### Will enabling / using this feature result in increasing time taken by any operations covered by existing SLIs/SLOs?
 
@@ -564,9 +564,9 @@ Like other scheduler features, new allocations cannot be completed while require
   - Diagnostics: scheduler and apiserver logs/events
   - Testing: unit/integration coverage
 
-- **`requestPolicy` mismatch causing unexpected rounding/default behavior**
+- **`consumptionPolicy` mismatch causing unexpected rounding/default behavior**
   - Detection: discrepancy between requested amount and `consumedCounters` snapshot
-  - Mitigations: adjust `requestPolicy` definitions and documentation
+  - Mitigations: adjust `consumptionPolicy` definitions and documentation
   - Diagnostics: allocation result inspection, scheduler logs/events
   - Testing: unit tests for policy resolution and arithmetic
 
@@ -588,12 +588,13 @@ Like other scheduler features, new allocations cannot be completed while require
 - 2026-07-21: Alpha implementation: split `Counter` into `SharedCounter`/`ConsumeCounter`, persist `consumedCounters` on ResourceClaim allocation status, add unit/integration/e2e coverage.
 - 2026-09-22: Retarget alpha to Kubernetes v1.38.
 - 2026-09-28: Expand disable/re-enable accounting and admin recovery in the production readiness review.
+- 2026-11-16: Alpha implementation merged in kubernetes/kubernetes#140084. During its review, `SharedCounter` went back to `Counter`, `ConsumeCounter` became `CounterRequirement`, and `requestPolicy` on counters became `consumptionPolicy`, which also applies to fixed `value` consumption.
 
 ## Drawbacks
 
-- Adds scheduler complexity for `valueFrom` resolution, `requestPolicy` enforcement, and snapshot-based accounting.
-- Splits the previous `Counter` type into `SharedCounter` and `ConsumeCounter` so `requestPolicy` and `valueFrom` are not mixed on one struct.
-- Requires careful `requestPolicy` semantics when devices using static `value` and devices using `valueFrom` share one counter set.
+- Adds scheduler complexity for `valueFrom` resolution, `consumptionPolicy` enforcement, and snapshot-based accounting.
+- Adds `CounterRequirement` next to `Counter` so `consumptionPolicy` and `valueFrom` are not mixed on one struct.
+- Requires careful `consumptionPolicy` semantics when devices using static `value` and devices using `valueFrom` share one counter set.
 
 ## Alternatives
 
