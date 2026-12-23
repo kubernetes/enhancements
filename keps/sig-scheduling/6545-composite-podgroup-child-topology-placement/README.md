@@ -1,4 +1,4 @@
-# KEP-6545: Topology Spread Constraints for PodGroups and CompositePodGroups
+# KEP-6545: Topology Spread Constraints for CompositePodGroups
 
 <!-- toc -->
 - [Release Signoff Checklist](#release-signoff-checklist)
@@ -11,16 +11,12 @@
     - [Story 1: LeaderWorkerSet replicas, one per rack](#story-1-leaderworkerset-replicas-one-per-rack)
     - [Story 2: Multi-slice JobSet](#story-2-multi-slice-jobset)
     - [Story 3: A bounded number of groups per block](#story-3-a-bounded-number-of-groups-per-block)
-    - [Story 4: A Job with one pod per rack](#story-4-a-job-with-one-pod-per-rack)
-    - [Story 5: Workloads that do not share a rack](#story-5-workloads-that-do-not-share-a-rack)
   - [Notes/Constraints/Caveats](#notesconstraintscaveats)
   - [Risks and Mitigations](#risks-and-mitigations)
 - [Design Details](#design-details)
   - [API](#api)
   - [Validation](#validation)
   - [Scheduler Behavior](#scheduler-behavior)
-    - [Pod limit](#pod-limit)
-    - [Peer limit](#peer-limit)
   - [Interaction with Gang Scheduling](#interaction-with-gang-scheduling)
   - [Interaction with Workload-Aware Preemption](#interaction-with-workload-aware-preemption)
   - [Interaction with CompositePodGroup Placement Caching](#interaction-with-compositepodgroup-placement-caching)
@@ -49,6 +45,7 @@
   - [Injected pod anti-affinity](#injected-pod-anti-affinity)
   - [Topology spreading in Kueue](#topology-spreading-in-kueue)
   - [DRA topology driver](#dra-topology-driver)
+  - [Pod and peer limits](#pod-and-peer-limits)
   - [Per-group exclusive flag](#per-group-exclusive-flag)
   - [Deriving the type of an entry from its fields](#deriving-the-type-of-an-entry-from-its-fields)
   - [A list map keyed by type](#a-list-map-keyed-by-type)
@@ -90,18 +87,17 @@ the same domain of a node label. With `maxGroupsPerDomain: 1` every child gets
 a domain of its own. That is the exclusive placement LeaderWorkerSet and JobSet
 implement today by injecting inter-pod affinity and anti-affinity.
 
-Two more constraint types cover groups that have no `CompositePodGroup` above
-them. A `Pods` constraint limits how many pods of a `PodGroup` are placed in a
-domain. A `PeerGroups` constraint limits how many groups, selected by label,
-share a domain with the group. The Job and Deployment integrations create only
-`PodGroup`s, so these are the types they can use.
+A child limit also keeps each child inside a single domain of that label, so
+it acts as a co-location constraint on every child.
 
-kube-scheduler enforces the limit on children while it generates placements
-for each child, so a whole child group is checked against a domain before the
-domain is chosen. The limit between selected groups is enforced at the same
-point, and the limit on pods per pod in the filter phase. All of them work
-together with gang scheduling and with the co-location constraint in
-`topology`, which does not change.
+kube-scheduler enforces the limit while it generates placements for each
+child, so a whole child group is checked against a domain before the domain is
+chosen. It works together with gang scheduling and with the co-location
+constraint in `topology`, which does not change.
+
+Limits on the pods of one `PodGroup`, and between groups that have no common
+parent, were part of earlier revisions. They are left to a follow-up, see
+[Pod and peer limits](#pod-and-peer-limits).
 
 [KEP-5732]: /keps/sig-scheduling/5732-topology-aware-workload-scheduling
 [KEP-6012]: /keps/sig-scheduling/6012-composite-podgroup-api
@@ -166,16 +162,6 @@ Job. Exclusivity between those children is a property of the parent, and the
 scheduler already evaluates children one after another inside the parent's
 placement. This KEP adds the constraint at that point.
 
-Not every workload gets a `CompositePodGroup`. The Job integration
-([KEP-5547]) and the Deployment integration ([KEP-6276]) create one `PodGroup`
-per Job or per ReplicaSet revision, and both list composite structures as a
-non-goal. What those workloads ask of anti-affinity today is a cap on the pods
-of one group per domain, and a domain that separate groups do not share. The
-same field covers both on a `PodGroup`.
-
-[KEP-5547]: /keps/sig-apps/5547-integrate-workload-with-job
-[KEP-6276]: /keps/sig-apps/6276-integrate-workload-with-deployment
-
 [kubernetes-sigs/jobset#1357]: https://github.com/kubernetes-sigs/jobset/issues/1357
 [kubernetes-sigs/jobset#174]: https://github.com/kubernetes-sigs/jobset/issues/174
 [kubernetes-sigs/jobset#310]: https://github.com/kubernetes-sigs/jobset/issues/310
@@ -192,18 +178,19 @@ same field covers both on a `PodGroup`.
   any level of the tree.
 - Give LeaderWorkerSet and JobSet a native target for exclusive placement
   between the groups of one workload.
-- Let a `PodGroup` limit how many of its pods are placed in one domain of a
-  label key.
-- Let a `PodGroup` or `CompositePodGroup` limit how many groups of its
-  namespace, selected by label, share its domain, without a common parent.
 
 ### Non-Goals
 
-- Exclusion across namespaces or priorities. A limit with a `groupSelector` selects
-  groups in the namespace of the group that sets it. The JobSet side asked in
+- Limits between groups that have no common parent, and exclusion across
+  namespaces or priorities. The JobSet side asked in
   [kubernetes/kubernetes#142690] and [kubernetes-sigs/jobset#1363] to keep
   cluster-wide exclusion in the controller annotations for alpha, and that
-  does not change.
+  does not change. A limit between groups selected by label is a possible
+  follow-up, see [Pod and peer limits](#pod-and-peer-limits).
+- A limit on the pods of one `PodGroup` per domain. Pod topology spread
+  constraints and inter-pod anti-affinity cover it today. The Job and
+  Deployment integrations create a single `PodGroup`, so this KEP gives them
+  nothing until they map to a `CompositePodGroup`.
 - Keeping pods that are not part of the workload out of a domain. Taints
   remain the tool for that.
 - Skew-based spreading such as `maxSkew`, `minDomains` or
@@ -221,21 +208,20 @@ same field covers both on a `PodGroup`.
 
 ## Proposal
 
-Add a `topologySpread` list to `PodGroupSchedulingConstraints` and
-`CompositePodGroupSchedulingConstraints`. The `topology` list and
-`TopologyConstraint` do not change. An entry has a `type`, a `key` and one
-limit. The `type` says what is counted:
+Add a `topologySpread` list to `CompositePodGroupSchedulingConstraints`. The
+`topology` list and `TopologyConstraint` do not change. An entry has a `type`,
+a `key` and a limit. The only type in alpha is `ChildGroups`, a child limit.
+It does two things:
 
-- `ChildGroups`, a child limit, is only valid on a `CompositePodGroup`. It
-  keeps each direct child within a single domain of `key` and caps the number
-  of children per domain with `maxGroupsPerDomain`.
-- `Pods`, a pod limit, is only valid on a `PodGroup`. It caps the pods of the
-  group in one domain of `key` with `maxPodsPerDomain`.
-- `PeerGroups`, a peer limit, is valid on both kinds. It keeps the group
-  within a single domain of `key` and caps the groups in that domain with
-  `maxGroupsPerDomain`, counting the group itself and the groups its
-  `groupSelector` selects. An empty selector selects every group in the
-  namespace. A selected group needs no constraint of its own to be kept out.
+- It keeps each direct child within a single domain of `key`, as a
+  co-location constraint on `key` on the child would.
+- It caps the number of children per domain with `maxGroupsPerDomain`.
+
+The child limit is on the parent and the children need no constraint for
+`key`. A child can have its own co-location constraint. Its key is expected to
+be `key` itself or a level nested inside it, such as a host inside a rack. A
+coarser key on the child adds nothing, because the single domain of `key`
+already lies inside one domain of it.
 
 A child's topology preference applies only within domains allowed by its parent.
 For example, with `maxGroupsPerDomain: 1` per rack, a rack already occupied by a
@@ -246,9 +232,7 @@ enough capacity to satisfy `minCount`.
 
 A `CompositePodGroup` can then hold one co-location constraint and one child
 limit, for example "the whole workload in one zone, each replica in its own
-rack". A `PodGroup` can hold one co-location constraint and one pod limit, for
-example "all pods in one zone, each in a rack of its own". Either can add one
-peer limit.
+rack".
 
 ### User Stories
 
@@ -270,18 +254,6 @@ and sets a child limit of 1 on the slice label.
 A workload with 8 child PodGroups must use 2 network blocks with at most 4
 children per block. It sets `maxGroupsPerDomain: 4`.
 
-#### Story 4: A Job with one pod per rack
-
-A Job with 8 pods must lose at most one pod when a rack fails. Its `PodGroup`
-sets a pod limit on the rack label with `maxPodsPerDomain: 1`. With a gang
-policy the Job starts only when 8 racks have room.
-
-#### Story 5: Workloads that do not share a rack
-
-Two inference servers in one namespace, each a single `PodGroup`, must not
-share a rack. Both groups carry a label and a peer limit that selects it, with
-`maxGroupsPerDomain: 1`.
-
 ### Notes/Constraints/Caveats
 
 - A domain is a value of the node label `key`, as in KEP-5732. The limit
@@ -289,11 +261,11 @@ share a rack. Both groups carry a label and a peer limit that selects it, with
   coarser ones. Topologies that are not a tree, and domains that belong to
   devices instead of nodes, are out of scope.
 - A child limit covers siblings under one parent. Two
-  LeaderWorkerSets or two JobSets can still share a domain unless their roots
-  also set a peer limit. The annotations exclude across namespaces
-  today, so moving to these constraints is not a drop-in replacement for every
-  user. [kubernetes-sigs/lws#1377] proposes separating the two cases in LWS
-  with `scope: Own` and `scope: All`. `Own` would map to this constraint.
+  LeaderWorkerSets or two JobSets can still share a domain. The annotations
+  exclude across namespaces today, so moving to this constraint is not a
+  drop-in replacement for every user. [kubernetes-sigs/lws#1377] proposes
+  separating the two cases in LWS with `scope: Own` and `scope: All`. `Own`
+  would map to this constraint.
 - KEP-6012 schedules siblings in a fixed order without backtracking. For
   identical children with `maxGroupsPerDomain: 1` this does not lose
   placements. For children of different sizes, an early child can take a
@@ -303,21 +275,6 @@ share a rack. Both groups carry a label and a peer limit that selects it, with
   arrive later are placed in later cycles and see only the domains left.
   Controllers that need every child placed at once set `minGroupCount` to the
   number of children.
-- A pod limit is checked per pod, like inter-pod anti-affinity. It differs
-  from anti-affinity in the limit, which can be higher than 1, in what is
-  counted, which is the pods of the group without a label selector over all
-  pods, and in that the scheduler reads it from the group. Its pods are not
-  signed for opportunistic batching in alpha, see [Pod limit](#pod-limit).
-- `groupSelector` matches the labels of `PodGroup` and `CompositePodGroup`
-  objects. The labels of a group are mutable. Adding a label to a group that
-  already runs can put more selected groups in a domain than the limit
-  allows, and nothing is evicted.
-- The `PodGroupProtection` finalizer keeps a group's object while its pods
-  exist. If the object is gone anyway, its labels are not known, and its pods
-  count for every peer limit in the namespace until they are gone.
-- A selected tree counts once. When a group and one of its ancestors are both
-  selected, the ancestor counts. A group and its own ancestors or descendants
-  never count against each other.
 - Cluster autoscaling components do not know the constraint in alpha.
   KEP-5732 makes autoscaler awareness of topology constraints a beta
   criterion, and this constraint follows it.
@@ -328,7 +285,7 @@ share a rack. Both groups carry a label and a peer limit that selects it, with
 ### Risks and Mitigations
 
 - **Older kube-scheduler does not enforce the limit.** A v1.38 scheduler does
-  not know `topologySpread` and ignores it, so groups and pods share domains as if
+  not know `topologySpread` and ignores it, so children share domains as if
   no limit was set. It cannot read the limit as co-location, because the
   `topology` list is unchanged. See
   [Version Skew Strategy](#version-skew-strategy).
@@ -346,40 +303,31 @@ share a rack. Both groups carry a label and a peer limit that selects it, with
 
 ### API
 
-`PodGroupSchedulingConstraints` and `CompositePodGroupSchedulingConstraints`
-in `k8s.io/api/scheduling` each get a `topologySpread` list. `topology` and
-`TopologyConstraint` are unchanged.
+`CompositePodGroupSchedulingConstraints` in `k8s.io/api/scheduling` gets a
+`topologySpread` list. `topology`, `TopologyConstraint` and
+`PodGroupSchedulingConstraints` are unchanged.
 
 ```go
 type CompositePodGroupSchedulingConstraints struct {
 	// topology is unchanged.
 	Topology []TopologyConstraint `json:"topology,omitempty"`
 
-	// topologySpread limits how many groups or pods are placed in the same
-	// topology domain. At most one constraint of each type can be specified.
+	// topologySpread limits how many direct children are placed in the same
+	// topology domain. At most one constraint can be specified.
 	// +optional
 	// +listType=atomic
-	// +k8s:unique=map
-	// +k8s:listMapKey=type
-	// +k8s:maxItems=2
+	// +k8s:maxItems=1
 	// +featureGate=PodGroupTopologySpread
 	TopologySpread []PodGroupTopologySpreadConstraint `json:"topologySpread,omitempty"`
 }
 
-// PodGroupSchedulingConstraints gets the same field.
-
-// PodGroupTopologySpreadConstraint limits how many groups or pods are placed in
-// the same domain of a node label. The type field selects what is counted
-// and which of the other fields must be set.
+// PodGroupTopologySpreadConstraint limits how many groups are placed in the
+// same domain of a node label. The type field selects what is counted.
 type PodGroupTopologySpreadConstraint struct {
-	// type selects what the constraint counts in a domain of key: the direct
-	// children of this CompositePodGroup (ChildGroups), this group and the
-	// groups selected by groupSelector (PeerGroups), or the pods of this
-	// PodGroup (Pods). ChildGroups is only valid on a CompositePodGroup and
-	// Pods only on a PodGroup.
-	// kube-scheduler does not schedule a group while it, or a
-	// CompositePodGroup above it, has a constraint of a type that
-	// kube-scheduler does not know.
+	// type selects what the constraint counts in a domain of key. The only
+	// value is ChildGroups, the direct children of this CompositePodGroup.
+	// kube-scheduler does not schedule a group while a CompositePodGroup
+	// above it has a constraint of a type that kube-scheduler does not know.
 	// +required
 	Type PodGroupTopologySpreadType `json:"type"`
 
@@ -387,33 +335,16 @@ type PodGroupTopologySpreadConstraint struct {
 	// +required
 	Key string `json:"key"`
 
-	// maxGroupsPerDomain is the maximum number of groups that may have pods in
-	// the same domain of key.
-	// With type ChildGroups each child is placed in a single domain of key,
-	// and 1 places each child in a domain of its own.
+	// maxGroupsPerDomain is the maximum number of direct children that may
+	// have pods in the same domain of key. Each child is placed in a single
+	// domain of key, and 1 places each child in a domain of its own.
 	// A PodGroup that was deleted while kube-scheduler was not running, and
 	// still has pods, counts as a child of every CompositePodGroup in its
 	// namespace until its pods are gone.
-	// With type PeerGroups this group is placed in a single domain of key.
-	// Required when type is ChildGroups or PeerGroups, forbidden otherwise.
+	// Required when type is ChildGroups.
 	// +optional
 	// +k8s:minimum=1
 	MaxGroupsPerDomain *int32 `json:"maxGroupsPerDomain,omitempty"`
-
-	// maxPodsPerDomain is the maximum number of pods of this PodGroup that may
-	// be placed in the same domain of key.
-	// Required when type is Pods, forbidden otherwise.
-	// +optional
-	// +k8s:minimum=1
-	MaxPodsPerDomain *int32 `json:"maxPodsPerDomain,omitempty"`
-
-	// groupSelector selects the PodGroups and CompositePodGroups in the
-	// namespace of this group that count against maxGroupsPerDomain, by their
-	// labels. The limit also applies to a selected group that is scheduled
-	// after this one. An empty selector selects every group in the namespace.
-	// Required when type is PeerGroups, forbidden otherwise.
-	// +optional
-	GroupSelector *metav1.LabelSelector `json:"groupSelector,omitempty"`
 }
 
 // +enum
@@ -421,10 +352,14 @@ type PodGroupTopologySpreadType string
 
 const (
 	PodGroupTopologySpreadChildGroups PodGroupTopologySpreadType = "ChildGroups"
-	PodGroupTopologySpreadPeerGroups  PodGroupTopologySpreadType = "PeerGroups"
-	PodGroupTopologySpreadPods        PodGroupTopologySpreadType = "Pods"
 )
 ```
+
+`type` is required although it has one value. A later type that counts
+something else, such as the pods of a group or groups selected by label, is
+then a new enum value, and no existing object changes meaning.
+`maxGroupsPerDomain` is a pointer so that a later limit by skew or by share
+can be set without it.
 
 The names of the field and of the feature gate are provisional.
 
@@ -459,80 +394,33 @@ spec:
   # no topology constraint needed for the rack, the parent confines each child
 ```
 
-Example, a `PodGroup` without a parent, with all pods in one zone, one pod
-per rack, in a block that no other group labeled `tier: serving` uses:
-
-```yaml
-apiVersion: scheduling.k8s.io/v1beta1
-kind: PodGroup
-metadata:
-  name: model-a
-  labels:
-    tier: serving
-spec:
-  schedulingPolicy:
-    gang:
-      minCount: 3
-  schedulingConstraints:
-    topology:
-    - key: topology.kubernetes.io/zone
-    topologySpread:
-    - type: Pods
-      key: example.com/rack
-      maxPodsPerDomain: 1
-    - type: PeerGroups
-      key: example.com/block
-      maxGroupsPerDomain: 1
-      groupSelector:
-        matchLabels:
-          tier: serving
-```
-
 ### Validation
 
-- `type` is required and must be `ChildGroups`, `PeerGroups` or `Pods`. The
-  type is never derived from which other fields are set.
-- `ChildGroups` requires `maxGroupsPerDomain` and forbids `maxPodsPerDomain`
-  and `groupSelector`.
-- `PeerGroups` requires `maxGroupsPerDomain` and `groupSelector` and forbids
-  `maxPodsPerDomain`. The selector is validated as a label selector. An
-  explicit empty selector, `groupSelector: {}`, is valid and selects every
-  group in the namespace.
-- `Pods` requires `maxPodsPerDomain` and forbids `maxGroupsPerDomain` and
-  `groupSelector`.
-- `PodGroupSchedulingConstraints` accepts `PeerGroups` and `Pods`.
-  `ChildGroups` is rejected as an unsupported value, since a `PodGroup` has
-  no children.
-- `CompositePodGroupSchedulingConstraints` accepts `ChildGroups` and
-  `PeerGroups`. `Pods` is rejected as an unsupported value.
-- The list is atomic, like `topology`, and holds up to two entries. Validation
-  requires the entries to be unique by `type`, so a group has at most one
-  constraint of each type and a repeated type is rejected as a duplicate.
+- `type` is required and must be `ChildGroups`.
+- `ChildGroups` requires `maxGroupsPerDomain`.
+- The list is atomic, like `topology`, and holds one entry in alpha.
   Server-side apply owns the list as a whole. A second field manager can
   apply the same list and share it. Applying a different list is a conflict,
   and forcing it is rejected because `schedulingConstraints` is immutable.
-- One entry per type is a validation rule and not the identity of an entry.
-  Limits at more than one level, such as a zone and a rack, need several
-  entries of one type. Relaxing the rule to unique by `type` and `key` then
-  changes validation only, and not how server-side apply merges the list.
+- Limits at more than one level, such as a zone and a rack, need several
+  entries. Raising `maxItems` and requiring the entries to be unique by `type`
+  and `key` then changes validation only, and not how server-side apply
+  merges the list.
 - The `topology` lists keep `maxItems=1`.
-- On a `CompositePodGroup`, the key of a child limit must differ from the key
-  in `topology`. Keeping every child in the same single domain and in
+- The key of a child limit must differ from the key in `topology` of the same
+  `CompositePodGroup`. Keeping every child in the same single domain and in
   different domains at once cannot be satisfied with `maxGroupsPerDomain: 1`,
-  and is redundant otherwise. The key of a pod limit on a `PodGroup` must
-  differ from the key in `topology` for the same reason. A peer limit may use
-  the same key.
+  and is redundant otherwise.
+- The keys in the `topology` of the children are not validated against the
+  key of the child limit. They are separate objects, and the API server
+  does not know how node labels nest.
 - `schedulingConstraints` on a `CompositePodGroup` is immutable, and the new
-  field follows that. On a `PodGroup` it is immutable while
-  `TopologyAwareWorkloadScheduling` is enabled. With that gate off, an update
-  that changes it is validated like a create.
-- The same rules apply to the `PodGroupTemplate` and `CompositePodGroupTemplate`
-  of a `Workload`.
-- The element type is shared, so the rules that differ between `PodGroup` and
-  `CompositePodGroup` and the rules across fields are hand-written. The
-  required `type`, its enum values, the unique `type` per list, `minimum` and
-  `maxItems` are declarative. Their tags have no lifecycle prefix, so they are
-  enforced with `DeclarativeValidationBeta` on or off.
+  field follows that.
+- The same rules apply to the `CompositePodGroupTemplate` of a `Workload`.
+- The required `type`, its enum value, `minimum` and `maxItems` are
+  declarative. Their tags have no lifecycle prefix, so they are enforced with
+  `DeclarativeValidationBeta` on or off. The rule across `type` and
+  `maxGroupsPerDomain` is hand-written.
 - When the feature gate is disabled, `topologySpread` is dropped from a new object.
   Objects that already use the field keep it on update.
 
@@ -604,10 +492,10 @@ domains that remain.
 A child rejected because every domain is at the limit is reported as
 unschedulable by `TopologyPlacementGenerator`. The plugin registers for node
 add and node label updates, and with the gate on for assigned pod deletion and
-for creation, label updates and deletion of `PodGroup` and `CompositePodGroup`
-objects, so the group is retried when a domain frees up or a peer leaves the
-count. Creation matters for a group that has pods and no object: it counts for
-every peer limit until its object is back. Today a rejected pod group is
+for creation and deletion of `PodGroup` and `CompositePodGroup` objects, so
+the group is retried when a domain frees up. Creation matters for a group that
+has pods and no object: it counts under every parent of its namespace until
+its object is back. Today a rejected pod group is
 retried after its backoff and placement generation plugins are not consulted
 for queueing events, and a rejection at placement generation is not reported
 as a fit error. Both need a small fix, which also
@@ -649,92 +537,16 @@ Counting rules:
   needs more free domains than are left stays pending until then. Recording
   the parent on the pod would remove the over-count and is a question for
   beta.
-- The plugin does not place a group while it, or a `CompositePodGroup` above
-  it, has a `topologySpread` entry the scheduler cannot enforce: a `type` it
-  does not know, a type the kind does not take, or an entry without the
-  fields of its type. The group is rejected as `UnschedulableAndUnresolvable`
-  and the scheduling condition of the group that has the entry names the
-  type. API validation rejects all three, so this only happens with a
-  kube-apiserver of a later release. `schedulingConstraints` is immutable, so
+- The plugin does not place a group while a `CompositePodGroup` above it has
+  a `topologySpread` entry the scheduler cannot enforce: a `type` it does not
+  know, or an entry without the fields of its type. The group is rejected as
+  `UnschedulableAndUnresolvable` and the scheduling condition of the group
+  that has the entry names the type. API validation rejects both, so this
+  only happens with a kube-apiserver of a later release. `schedulingConstraints` is immutable, so
   the group is scheduled once its object is replaced or the scheduler knows
   the type. An entry of an unknown type on a group that is not above this one
   does not hold this group back, because what it asks of other groups is not
   known.
-
-#### Pod limit
-
-`TopologyPlacementGenerator` also implements `PreFilter` and `Filter`. For a
-pod whose `PodGroup` has a pod limit M on key K,
-`PreFilter` counts the scheduled and assumed pods of the group in each domain
-of K. `Filter` rejects the nodes whose domain has M of them and the nodes
-without the label. `AddPod` and `RemovePod` keep the counts current while
-preemption is evaluated. Placement generation is not involved. Without a
-co-location constraint the group is evaluated against a single placement.
-
-The plugin does not sign pods of a group with a pod limit, so opportunistic
-batching does not reuse a result between them and each takes a full
-scheduling cycle. KEP-5598 requires that placing a signed pod does not change
-the feasibility of other nodes, and a pod of the group makes the other nodes
-of its domain infeasible once the domain is full. Pods of groups without a
-pod limit are signed as before. [kubernetes/enhancements#6536] proposes to
-relax the rule to "placing a pod must not make another node feasible", which
-a pod limit satisfies. Signing these pods is a follow-up that depends on it.
-The constraint does not score. The limit is enforced the same way with
-batching enabled and disabled.
-
-#### Peer limit
-
-During placement generation for a group G, leaf or composite, the plugin
-lists the `PodGroup` and `CompositePodGroup` objects of G's namespace from the
-snapshot, through a new `List` on `PodGroupLister` and
-`CompositePodGroupLister`. Cluster Autoscaler implements these listers and
-needs the new method.
-
-1. If G has a peer limit M on key K, the plugin counts for
-   each domain of K the selected groups with a scheduled or assumed pod there.
-   It drops the domains where the count has reached M and keeps G inside a
-   single domain of K, as for a child under a child limit.
-2. For every other group H with a peer limit whose selector matches
-   the labels of G, it removes from G's candidate nodes the domains H occupies
-   in which H's limit is reached. This does not confine G to one domain.
-
-Pods of a group whose object is not in the snapshot hold their domains for a
-peer limit too, as for a child limit. The labels of such a group are not
-known, so it counts for every selector in its namespace until its pods are
-gone. This covers a group deleted without its finalizer, a group the
-scheduler has not seen since it started, and a group whose parent object is
-missing. The plugin reads these groups through a new `ListWithoutObject()` on
-`PodGroupStateLister`. A group deleted under a parent that still has state is
-counted with that parent's tree and not a second time. This can delay a group
-and cannot break the limit. When no group of the namespace has a peer limit,
-the plugin skips this work.
-
-For step 2 the plugin counts the selected groups per domain once for each
-selector and key among those limits, and answers every H from that count.
-Groups of one workload usually carry the same limit, so one evaluation is
-linear in the groups of the namespace. It still grows with their square when
-many groups have limits above 1 with different selectors that all select G.
-A namespace with a cycle of parents, which the API does not reject, is
-evaluated by listing the selected groups for each limit.
-
-Median scheduling time on base `1713caffe1c`, six runs per workload, with
-opportunistic batching disabled:
-
-| Workload | Constraint | Pod affinity terms |
-|---|---|---|
-| Pod limit, 1,000 nodes, 100 racks, 20 groups x 100 pods, one pod per rack | 2.2 s | 3.2 s |
-| Pod limit, 5,000 nodes, 500 racks, 20 groups x 500 pods, one pod per rack | 18.6 s | 24.1 s |
-| Peer limit, 1,000 nodes, 100 racks, 100 groups x 20 pods, one group per rack | 8.2 s | 3.2 s |
-| Peer limit, 5,000 nodes, 500 racks, 250 groups x 20 pods, one group per rack | 18.5 s | 26.6 s |
-
-The affinity column uses anti-affinity between the pods of a group for the
-pod limit, and affinity within a group plus anti-affinity between groups for
-the peer limit. The benchmark reports this time in steps of about one second,
-and runs of the 5,000 node workloads differ by one step. With batching
-enabled, in three runs of the current prototype, the peer limit workload took
-6.2 s and 15.5 s. The pod limit workload took 2.2 s and 19.1 s, the same as
-with batching disabled, because its pods are not signed. The prototype
-before that change signed them and took 1.2 s and 5.1 s in the same runs.
 
 ### Interaction with Gang Scheduling
 
@@ -758,12 +570,6 @@ A sibling that preempted in a domain and waits for its victims to exit has
 nominated, not assumed, pods, so another sibling can take that domain in the
 meantime. Exclusivity still holds, since the first sibling looks for a new
 domain when it comes back. The cost is a wasted preemption.
-
-The same holds for a pod limit. While a pod group is in its scheduling cycle,
-kube-scheduler hands its nominated pods to other pods' filters without their
-spec, so the pod limit does not count them. The nominated pod is filtered
-again before it binds, so the limit holds and the preemption done for it can
-be wasted. This is not specific to this KEP.
 
 ### Interaction with CompositePodGroup Placement Caching
 
@@ -853,33 +659,23 @@ None. The `topology` lists keep `maxItems=1`.
 
 - `k8s.io/kubernetes/pkg/apis/scheduling/validation`: `2026-12-08` - `97.4`
 - `k8s.io/kubernetes/pkg/registry/scheduling/compositepodgroup`: `2026-12-08` - `84.6`
-- `k8s.io/kubernetes/pkg/registry/scheduling/podgroup`: `2026-12-08` - `88.4`
 - `k8s.io/kubernetes/pkg/registry/scheduling/workload`: `2026-12-08` - `97.7`
 - `k8s.io/kubernetes/pkg/scheduler`: `2026-12-08` - `87.0`
 - `k8s.io/kubernetes/pkg/scheduler/backend/cache`: `2026-12-08` - `87.8`
 - `k8s.io/kubernetes/pkg/scheduler/framework/plugins/topologyaware`: `2026-12-08` - `91.1`
 
-Cases: a child limit rejected on `PodGroup` and a pod limit on
-`CompositePodGroup`, a missing, unknown and repeated `type`, the entry count
-and key rules, required and forbidden field combinations for each type, an
-empty `groupSelector` on each type, JSON and protobuf round trips in both
-versions, gate on and off.
+Cases: a missing and an unknown `type`, a second entry, the key rule, a
+missing `maxGroupsPerDomain`, JSON and protobuf round trips in both versions,
+gate on and off.
 Detached children and unobserved pod groups in the cache, with concurrent
-readers under the race detector. Domain filtering with
-scheduled, assumed and forgotten sibling pods, composite siblings, a child
-pinned to a full domain, and a stored child limit with the gate off. The
-placement limit computed from the nodes in scope when the generator removes
-placements. For the pod limit: the per-node filter result with scheduled and assumed
-pods, `AddPod` and `RemovePod` on a cloned state, and that its pods are not signed. For the peer limit:
-selected and unselected groups, a selected group without a constraint of its
-own, limits above 1 from both sides, composite groups, and groups on one
-branch. The domains a limit above 1 blocks, compared on random trees of
-groups with a listing of the selected groups for each limit, with selected
-ancestors and cycles of parents. An entry the scheduler cannot enforce on the group, on its parent and
-two levels up, and on a group that is not above it. An unobserved pod group
-under two parents, and how it stops counting. Pod group preemption with a pod
-limit. A `Workload` update that lists its templates in another order with a
-gate disabled, for each gated template field.
+readers under the race detector. Domain filtering with scheduled, assumed and
+forgotten sibling pods, composite siblings, a child pinned to a full domain,
+and a stored child limit with the gate off. The placement limit computed from
+the nodes in scope when the generator removes placements. An entry the
+scheduler cannot enforce on the parent and two levels up, and on a group that
+is not above the child. An unobserved pod group under two parents, and how it
+stops counting. A `Workload` update that lists its templates in another order
+with a gate disabled, for each gated template field.
 
 ##### Integration tests
 
@@ -904,48 +700,18 @@ In `test/integration/scheduler/podgroup/topology_aware_scheduling`:
   `minCount` only across hosts. The child lands in rack B, and stays pending
   when rack B cannot fit `minCount`.
 
-- A pod limit on a gang `PodGroup` with fewer racks than pods: nothing binds, and
-  the group schedules once a rack is added.
-- A pod limit with `maxPodsPerDomain: 2`: a pod stays pending while a rack has
-  free CPU, and is scheduled when a pod of its group is deleted.
-- Co-location on the zone with a pod limit on the rack.
-- A peer limit on three groups without a parent and two racks: the third group
-  stays pending until the pods of another are deleted.
-- A peer limit and a selected group without a constraint: it lands in the other rack,
-  and a group the selector does not match shares the rack.
-- Pod and peer limits with the `CompositePodGroup` gate disabled.
 - `topologySpread` dropped on create with the gate disabled.
-- A peer limit on a `CompositePodGroup`, and a peer limit of 2 with three
-  selected groups.
-- A selected group deleted without its finalizer while its pod runs: a new
-  selected group stays out of its rack.
-- The same group created again with a label the selector does not match: the
-  waiting group is scheduled with no other change to the cluster. Created
-  again with the selected label, it stays pending.
-- A child of a tree with a peer limit deleted while its pod runs: a new child
-  joins the tree in its rack, and a group outside the tree stays out of it.
-- An entry of an unknown type written to etcd, on a `PodGroup` and on a
-  parent: the pod stays pending with the type in the group's condition, and
-  is scheduled after the object is replaced.
+- An entry of an unknown type written to etcd on a parent: the pods of its
+  children stay pending with the type in the parent's condition, and are
+  scheduled after the object is replaced.
 - A `Workload` updated with its templates in another order while the gate is
   disabled keeps its `topologySpread`.
-- Server-side apply ownership of the list, and a missing, unknown or repeated
-  `type` with `DeclarativeValidationBeta` on and off.
-
-In `test/integration/scheduler/podgroup`:
-
-- Preemption with a pod limit: the victim is taken in the zone that has no pod
-  of the group, also when a cheaper victim is in the full zone. Nothing is
-  evicted when the only preemptible zone is full, for a single pod and for a
-  gang of 2.
-
-The pod and peer limit cases pass in the prototype on base `1713caffe1c` and
-the five cases with the gate enabled fail when the scheduler logic is removed.
+- Server-side apply ownership of the list, and a missing or unknown `type`
+  with `DeclarativeValidationBeta` on and off.
 
 scheduler_perf: exclusive placement with this constraint against injected
 pod affinity and anti-affinity, and against children packed by their own
-co-location constraint, at 1,000 and 5,000 nodes. The same comparison for pod
-and peer limits on `PodGroup`s without a parent.
+co-location constraint, at 1,000 and 5,000 nodes.
 
 ##### e2e tests
 
@@ -965,8 +731,8 @@ scheduled in it.
 #### Alpha
 
 - Feature gate `PodGroupTopologySpread`, disabled by default.
-- API field, validation and scheduler support for child, pod and peer limits
-  of 1 or more.
+- API field, validation and scheduler support for child limits of 1 or
+  more.
 - Unit and integration tests. scheduler_perf numbers published, showing no
   measurable cost over the same workload with a co-location constraint per
   child.
@@ -986,9 +752,11 @@ scheduled in it.
   [kubernetes/kubernetes#142726] has merged.
 - Metrics and an unschedulable message that names the key and the full
   domains.
-- Evaluation of peer limits above 1 no longer grows with the square of the
-  groups in a namespace when those limits have different selectors that
-  select the same group. With one selector it is linear in alpha.
+- Decision on pod and peer limits, see
+  [Pod and peer limits](#pod-and-peer-limits).
+- Decision on keeping the number of siblings per domain in
+  `CompositePodGroupState`, updated as pods are assumed and removed, in place
+  of counting the sibling pods for every child.
 - Decision on recording the parent of a `PodGroup` on its pods, so that a
   group deleted while no scheduler ran counts only under its own parent.
 - e2e tests.
@@ -1019,8 +787,8 @@ enforces the constraint.
 ### Version Skew Strategy
 
 kube-scheduler may be one minor version older than kube-apiserver. A v1.38
-scheduler does not know `topologySpread` and ignores it. Groups and pods then
-share domains as if no limit was set. Every version reads the co-location
+scheduler does not know `topologySpread` and ignores it. Children then share
+domains as if no limit was set. Every version reads the co-location
 constraints in `topology` the same way.
 
 For alpha:
@@ -1044,8 +812,8 @@ Disabling goes in the reverse order. kube-apiserver only stores a `type` from
 its own enum, so a scheduler can only meet a `type` it does not know if a
 later release adds one. Such a type needs its own feature gate and the same
 order. If the order is not kept, a scheduler with the gate enabled does not
-schedule a group that has an entry of a `type` it does not know, or a group
-below it, and reports the type on the group. It does not place the group
+schedule the groups below a `CompositePodGroup` that has an entry of a `type`
+it does not know, and reports the type on that group. It does not place the group
 without the limit. A scheduler with the gate disabled, and a v1.38 scheduler,
 ignore the whole list.
 
@@ -1059,17 +827,15 @@ ignore the whole list.
   - Feature gate name: `PodGroupTopologySpread`
   - Components depending on the feature gate: kube-apiserver, kube-scheduler
 
-Also requires the `TopologyAwareWorkloadScheduling` gate. A child limit needs the
-`CompositePodGroup` gate as well. Pod and peer limits on a `PodGroup` work
-without it.
+Also requires the `TopologyAwareWorkloadScheduling` and `CompositePodGroup`
+gates.
 
 Enable the gate on kube-scheduler before kube-apiserver, and disable it in the
 reverse order, see [Version Skew Strategy](#version-skew-strategy).
 
 ###### Does enabling the feature change any default behavior?
 
-No. Only objects that set `topologySpread`, and the groups a peer limit selects,
-are affected.
+No. Only objects that set `topologySpread` are affected.
 
 ###### Can the feature be disabled once it has been enabled (i.e. can we roll back the enablement)?
 
@@ -1083,8 +849,8 @@ feature was off keep their domains, even if that exceeds the limit.
 
 ###### Are there any tests for feature enablement/disablement?
 
-Unit tests for dropping disabled fields in the `CompositePodGroup`, `PodGroup`
-and `Workload` strategies, and for the scheduler ignoring a stored `topologySpread`
+Unit tests for dropping disabled fields in the `CompositePodGroup` and
+`Workload` strategies, and for the scheduler ignoring a stored `topologySpread`
 entry with the gate off.
 
 ### Rollout, Upgrade and Rollback Planning
@@ -1119,7 +885,7 @@ No.
 
 ###### How can an operator determine if the feature is in use by workloads?
 
-By listing `CompositePodGroup` and `PodGroup` objects that set `topologySpread`.
+By listing `CompositePodGroup` objects that set `topologySpread`.
 
 ###### How can someone using this feature know that it is working for their instance?
 
@@ -1169,8 +935,8 @@ No.
 
 ###### Will enabling / using this feature result in increasing size or count of the existing API objects?
 
-`CompositePodGroup`, `PodGroup` and `Workload` grow by up to two optional
-`topologySpread` entries of a few dozen bytes each when the feature is used.
+`CompositePodGroup` and `Workload` grow by one optional `topologySpread`
+entry of a few dozen bytes when the feature is used.
 
 ###### Will enabling / using this feature result in increasing time taken by any operations covered by existing SLIs/SLOs?
 
@@ -1183,20 +949,7 @@ because each child is evaluated as a whole group against several domains. See
 
 ###### Will enabling / using this feature result in non-negligible increase of resource usage (CPU, RAM, disk, IO, ...) in any components?
 
-No. Occupancy is computed from state the scheduler cache already holds. With
-the gate on, placement generation for a group lists the groups of its
-namespace to find peer limits, which is linear in their number. When other
-groups have a peer limit above 1 that selects the group, the groups they
-select are counted once per selector and topology key. The numbers below are
-from the `BenchmarkGetPeerConstraints` unit benchmark of the prototype, which
-evaluates the peer limits for one group in a namespace where every group has
-a peer limit on the rack key. With a limit of 2 and one selector for all
-groups, one evaluation takes 0.3 ms with 100 groups, 1.6 ms with 500 and
-6.2 ms with 2,000. The exception is a namespace where each of those limits
-has a selector of its own that selects every group. One evaluation then grows
-with the square of the number of groups: 3.2 ms with 100, 75 ms with 500 and
-1.2 s with 2,000. With a limit of 1 on every group it stays linear, at 4.5 ms
-with 2,000 groups.
+No. Occupancy is computed from state the scheduler cache already holds.
 
 ###### Can enabling / using this feature result in resource exhaustion of some node resources (PIDs, sockets, inodes, etc.)?
 
@@ -1218,8 +971,9 @@ Same as the rest of the scheduler. Scheduling decisions use the cache.
   - Diagnostics: scheduler logs at V(4) for the placement cycle.
   - Testing: integration tests cover it.
 
-- A group has a `topologySpread` entry of a type the scheduler does not know.
-  - Detection: the group and the groups below it stay Pending. The scheduling
+- A `CompositePodGroup` has a `topologySpread` entry of a type the scheduler
+  does not know.
+  - Detection: the groups below it stay Pending. The scheduling
     condition of the group that has the entry says that the constraint of
     that type cannot be enforced by this scheduler.
   - Mitigations: upgrade kube-scheduler, or replace the object with one that
@@ -1257,7 +1011,7 @@ check the number of sibling pods per parent.
 - 2026-12-15: limits moved from a `scope` field on `TopologyConstraint` to a
   separate list, in the KEP and in the prototype, after review feedback.
   Feature gate renamed from `TopologyChildPlacement`, since two of the three
-  limits apply to a `PodGroup` without a parent.
+  limits then applied to a `PodGroup` without a parent.
 - 2026-12-16: required `type` added to the entries, in the KEP and in the
   prototype. The scheduler no longer places a group that has an entry it
   cannot enforce.
@@ -1267,16 +1021,21 @@ check the number of sibling pods per parent.
   signed for opportunistic batching. Groups selected by peer limits above 1
   are counted once per selector.
 
+- 2026-12-23: pod and peer limits moved out of this KEP to a possible
+  follow-up, after review feedback. The list is on `CompositePodGroup` only
+  and holds one `ChildGroups` entry. The prototype branch still has all three
+  types.
+
 [kubernetes/kubernetes#142690]: https://github.com/kubernetes/kubernetes/issues/142690
 
 ## Drawbacks
 
 - Sibling-only scope covers less than today's annotations, so controllers keep
   two paths for a while.
-- `PodGroup` and `CompositePodGroup` get a second constraint list next to
-  `topology`, on an API that reached beta in v1.38.
-- A peer limit makes the placement of a group depend on other objects of its
-  namespace, which anyone who can create a `PodGroup` there can add.
+- `CompositePodGroup` gets a second constraint list next to `topology`, on an
+  API that reached beta in v1.38.
+- Workloads that are a single `PodGroup`, such as a Job or a Deployment
+  revision today, cannot use it.
 
 ## Alternatives
 
@@ -1290,8 +1049,9 @@ other placers cannot see it. See
 ### Topology spreading in Kueue
 
 Kueue TAS has an alpha annotation, [`podset-topology-spreading`], that limits
-how many workloads selected by label share a topology domain. It is close to a
-peer limit. Not chosen as the only answer:
+how many workloads selected by label share a topology domain. By default it
+selects the replicas of one LeaderWorkerSet, which is the case a child limit
+covers. Not chosen as the only answer:
 
 - It needs Kueue in front of the workload. A LeaderWorkerSet or Job that
   kube-scheduler places alone still has only pod anti-affinity.
@@ -1322,14 +1082,50 @@ DRA-backed implementation stays possible later. Topology derived from device
 attributes is a separate question from exclusivity. If KEP-5732 gains such
 domains, the same limit per domain can apply to them.
 
+### Pod and peer limits
+
+Revisions of this KEP from 2026-12-08 to 2026-12-23 had two more types in the
+same list, valid on a `PodGroup` too:
+
+- `Pods` with `maxPodsPerDomain` capped the pods of one `PodGroup` per domain,
+  enforced per pod in the filter phase.
+- `PeerGroups` with `maxGroupsPerDomain` and a `groupSelector` kept a group in
+  a single domain and capped the groups selected by label in that domain,
+  without a common parent.
+
+They were added for the Job ([KEP-5547]) and Deployment ([KEP-6276])
+integrations, which create one `PodGroup` and no `CompositePodGroup`. Both are
+left out of alpha:
+
+- A cap on the pods of one group per domain can be written today with pod
+  topology spread constraints or inter-pod anti-affinity. On a `PodGroup` it
+  also leaves open whether the group is meant to be packed or spread, and
+  what a gang policy applies to.
+- The integrations can change. A Job whose pods are grouped into `PodGroup`s
+  of a fixed size under a `CompositePodGroup` can use a child limit as it is.
+- A limit between groups without a common parent makes the placement of a
+  group depend on every other group of its namespace. Its cost with
+  preemption is not known.
+- `groupSelector` matches labels on `PodGroup` objects, and a user of a Job
+  has no way to set them. The Job controller does not copy labels to the
+  `PodGroup` it creates.
+
+The prototype implements both, with integration tests and scheduler_perf
+workloads. Either can come back as a new `type` value without changing an
+existing object, and the list can be added to
+`PodGroupSchedulingConstraints` then.
+
+[KEP-5547]: /keps/sig-apps/5547-integrate-workload-with-job
+[KEP-6276]: /keps/sig-apps/6276-integrate-workload-with-deployment
+
 ### Per-group exclusive flag
 
 An `exclusive` field on each leaf group's constraint, keeping out other
 exclusive groups in the same namespace on the same key. Not chosen because
 it is limited to one group per domain, excludes every exclusive group of the
 namespace without a way to choose which, and could not be extended to
-spreading without a second overlapping field. A peer limit covers the same
-case with a selector and a limit.
+spreading without a second overlapping field. A child limit on the parent
+states both the scope and the limit.
 
 ### Deriving the type of an entry from its fields
 

@@ -1,4 +1,4 @@
-title: Topology Spread Constraints for PodGroups and CompositePodGroups
+title: Topology Spread Constraints for CompositePodGroups
 kep-number: 6545
 authors:
   - "@aliceco01"
