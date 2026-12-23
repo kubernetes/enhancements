@@ -47,6 +47,7 @@
 - [Drawbacks](#drawbacks)
 - [Alternatives](#alternatives)
   - [Injected pod anti-affinity](#injected-pod-anti-affinity)
+  - [Topology spreading in Kueue](#topology-spreading-in-kueue)
   - [DRA topology driver](#dra-topology-driver)
   - [Per-group exclusive flag](#per-group-exclusive-flag)
   - [Deriving the type of an entry from its fields](#deriving-the-type-of-an-entry-from-its-fields)
@@ -206,7 +207,8 @@ same field covers both on a `PodGroup`.
 - Keeping pods that are not part of the workload out of a domain. Taints
   remain the tool for that.
 - Skew-based spreading such as `maxSkew`, `minDomains` or
-  `whenUnsatisfiable`. The `topologySpread` list leaves room to add them.
+  `whenUnsatisfiable`, and limits by share such as `maxShare`. The
+  `topologySpread` list leaves room to add them as optional fields.
 - Preferred (soft) constraints. A soft form of this limit, which prefers
   separate domains and still places a group when none is free, is a possible
   follow-up. The preferred constraints KEP-5732 lists as future work are for
@@ -1284,6 +1286,23 @@ The status quo. It is per pod, the leader commits the domain, it does not
 compose with gang scheduling, the scope is fixed by each controller, and
 other placers cannot see it. See
 [Motivation](#motivation).
+
+### Topology spreading in Kueue
+
+Kueue TAS has an alpha annotation, [`podset-topology-spreading`], that limits
+how many workloads selected by label share a topology domain. It is close to a
+peer limit. Not chosen as the only answer:
+
+- It needs Kueue in front of the workload. A LeaderWorkerSet or Job that
+  kube-scheduler places alone still has only pod anti-affinity.
+- It is evaluated when Kueue admits a workload, and counts workloads of one
+  namespace, ClusterQueue and ResourceFlavor.
+- The limit is a share of the groups already placed and not a count.
+
+Kueue can read `topologySpread` and keep its own assignment within it. A
+share-based limit fits here later as an optional field.
+
+[`podset-topology-spreading`]: https://kueue.sigs.k8s.io/docs/concepts/topology_aware_scheduling/#topology-spreading
 
 ### DRA topology driver
 
