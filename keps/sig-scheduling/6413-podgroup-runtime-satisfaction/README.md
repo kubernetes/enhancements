@@ -11,7 +11,7 @@
 - [Proposal](#proposal)
   - [User Stories](#user-stories)
     - [Story 1: a user asks whether a replica is healthy](#story-1-a-user-asks-whether-a-replica-is-healthy)
-    - [Story 2: a workload controller decides whether to recreate a group](#story-2-a-workload-controller-decides-whether-to-recreate-a-group)
+    - [Story 2: a workload controller explains a replica that lost a member](#story-2-a-workload-controller-explains-a-replica-that-lost-a-member)
     - [Story 3: a dashboard shows degraded gangs](#story-3-a-dashboard-shows-degraded-gangs)
   - [Notes/Constraints/Caveats](#notesconstraintscaveats)
   - [Risks and Mitigations](#risks-and-mitigations)
@@ -21,6 +21,7 @@
   - [Where the condition is computed and written](#where-the-condition-is-computed-and-written)
   - [Interaction with other Workload-Aware Scheduling features](#interaction-with-other-workload-aware-scheduling-features)
   - [Consumers](#consumers)
+    - [LeaderWorkerSet integration sketch](#leaderworkerset-integration-sketch)
   - [Test Plan](#test-plan)
       - [Prerequisite testing updates](#prerequisite-testing-updates)
       - [Unit tests](#unit-tests)
@@ -130,19 +131,37 @@ publishes it.
 
 ### What controllers do today
 
-Every consumer that needs group health derives it independently, and at least
-one derives it wrongly.
+Every consumer that needs to know whether a group still has `minCount`
+members scheduled derives it from pods, and none of them can see the members
+that kube-scheduler has assumed but not yet bound.
 
-**LeaderWorkerSet** infers group health from Pod phase. Its restart handling
-guards on `pendingPodsInGroup` (`pkg/controllers/pod_controller.go`), which
-treats "any member is Pending" as "the group is still starting up, do not
-interfere". Under gang scheduling, Pending is also the steady state of a group
-waiting for capacity, so one signal now carries two opposite meanings
-([kubernetes-sigs/lws#1056] works through the consequence for
-`RecreateGroupAfterStart`). The native Workload integration, LWS KEP-666
-(merged in [kubernetes-sigs/lws#979]), reuses a replica's `PodGroup` across a
-leader restart and states that `PodGroupInitiallyScheduled` "is not replica
-health", so LWS keeps deriving replica health from pods.
+**LeaderWorkerSet** reads its members' `PodScheduled` conditions. Since
+[kubernetes-sigs/lws#1129], `RecreateGroupAfterStart` tells a starting group
+from one that the scheduler tried and failed to place (a member with
+`PodScheduled=False` for a reason other than `SchedulingGated`,
+`groupStartState` in `pkg/controllers/pod_controller.go`) and records a
+`GroupUnschedulable` event for the second, and the `Progressing` condition
+reports how many replicas have a leader that cannot be scheduled. Since
+[kubernetes-sigs/lws#1132], a recreated group in the replica and role modes
+gets new PodGroups, so `PodGroupInitiallyScheduled` describes each new group's
+first placement. LWS KEP-666 ([kubernetes-sigs/lws#979]) states that this
+condition "is not replica health", and LWS derives replica health from pods.
+Two gaps remain:
+
+- Members that kube-scheduler has assumed but not yet bound. The scheduler
+  assumes the members of an admitted gang in one pod group cycle and then
+  binds each in its own binding cycle. Until its Binding is written, a member
+  has no `spec.nodeName` and keeps its previous `PodScheduled` condition, which
+  is `False` if an earlier attempt failed. In that window LWS can report a
+  group that the scheduler has admitted as unschedulable, and `PreBind` work
+  such as volume provisioning or DRA allocation can make the window long.
+- Whether a group that formed still has `minCount` members scheduled. Under
+  `restartPolicy: None`, a worker that its StatefulSet recreates joins the
+  existing PodGroup, as does a recreated replica when one gang spans the whole
+  LeaderWorkerSet, and `PodGroupInitiallyScheduled` stays `True` in both
+  cases. LWS counts unschedulable replicas by their leaders only. It could
+  count a group's bound members by listing its pods, but that count would
+  also miss assumed members.
 
 **The multi-pod PodDisruptionBudget KEP** (KEP-5682,
 [kubernetes/enhancements#5671]) defines a replica as healthy "if and only if
@@ -197,8 +216,10 @@ It is `True` when the number of scheduled members is at least the effective
 kube-scheduler has assumed it onto a node or when it is assigned to one
 (`spec.nodeName` is set). An assumed member therefore counts before the bound
 Pod, with `spec.nodeName` set, is visible through the API, so `True` does not
-mean that every member has `spec.nodeName` set. This is the same count that
-the gang plugin checks against `minCount`; see
+mean that every member has `spec.nodeName` set. It also does not mean that any
+member is running or Ready: the condition reports scheduling, not workload
+health, which stays with the controller that owns the group. This is the same
+count that the gang plugin checks against `minCount`; see
 [Condition semantics](#condition-semantics). Unlike
 `PodGroupInitiallyScheduled` the condition transitions in both directions for
 the life of the group.
@@ -223,14 +244,19 @@ as a fully healthy group. With this KEP the group also shows
 `PodGroupSatisfied=False`, reason `BelowMinCount`, message `3 of 4 members
 scheduled`, and it flips back to `True` when the replacement lands.
 
-#### Story 2: a workload controller decides whether to recreate a group
+#### Story 2: a workload controller explains a replica that lost a member
 
-A controller wants to distinguish "the group has not formed yet" from "the
-group formed and has since degraded", because the two call for different
-handling. Today LeaderWorkerSet approximates the first with "any member is
-Pending", which is wrong under gang scheduling. With both conditions present
-the distinction is explicit: `PodGroupInitiallyScheduled` answers whether the
-group ever formed, `PodGroupSatisfied` answers whether it is intact now.
+A LeaderWorkerSet with `restartPolicy: None` runs each replica as a gang. A
+worker is evicted, its StatefulSet recreates it, and the scheduler cannot
+place the replacement. The replica's PodGroup still shows
+`PodGroupInitiallyScheduled=True`, and because LWS counts unschedulable
+replicas by their leaders, its status does not say that this replica is
+waiting for the scheduler. With this KEP, LWS can read
+`PodGroupSatisfied=False`, reason `BelowMinCount`, from the PodGroup it
+already caches and report that the replica is below its gang minimum, without
+listing the replica's worker pods. `PodGroupInitiallyScheduled` still answers
+whether the group ever formed, and `PodGroupSatisfied` whether it has
+`minCount` members scheduled now.
 
 #### Story 3: a dashboard shows degraded gangs
 
@@ -468,19 +494,66 @@ mismatch; the condition is not defined for it.
   guidelines tell them to lower `minCount` as members finish, as the proposed
   Job controller change for [kubernetes/kubernetes#142330] does, so that the
   condition stays meaningful for batch controllers other than Job.
+- **PodGroup binding phase ([KEP-6574], open).** That KEP proposes a
+  `PodGroupPreBind` step that runs after a group's members are scheduled and
+  before any of them starts binding. The members stay assumed during that step,
+  so the count does not change, but the time between assume and bind can grow.
 
 ### Consumers
 
-None of these consumers has a design that reads the condition yet; each row says what it would gain.
+Each row says what the consumer would gain. No consumer has adopted a design
+that reads the condition yet. The
+[LeaderWorkerSet integration sketch](#leaderworkerset-integration-sketch)
+below shows what one could look like.
 
 | Consumer | What it gains |
 |---|---|
-| LeaderWorkerSet ([kubernetes-sigs/lws#979]) | A replica health signal from the group itself; KEP-666 says the terminal condition is not replica health, so LWS derives it from pods today |
+| LeaderWorkerSet ([kubernetes-sigs/lws#979]) | Whether a group that formed still has `minCount` members scheduled, counting workers and members that are assumed but not yet bound, read from a PodGroup it already caches. Since [kubernetes-sigs/lws#1132] a recreated group gets new PodGroups, so `PodGroupInitiallyScheduled` already covers a new group's first placement |
 | Job ([KEP-5547]) | Loss and restoration of gang satisfaction become observable for gang Jobs, without fixing [kubernetes/kubernetes#142330], where a replacement for one index stays unschedulable after another index completes; the mitigation there is in the Job controller, and lowering `minCount` as indexes succeed also keeps the condition `True` while a Job finishes normally |
 | Kueue | The Kueue and WAS integration work plan in the [WG Workload-Aware Scheduling meeting notes] lists keying `waitForPodsReady.recoveryTimeout` on this condition as a proposed backlog item; no Kueue design reads it yet. For batch workloads, `False` can also mean that members finished and the controller has not lowered `minCount` |
 | JobSet ([kubernetes-sigs/jobset#1253]) | A signal for the deferred "recover one failed component" work |
 | StatefulSet ([KEP-6277]) and Deployment ([KEP-6276]) integrations | Group health in status for gang-enabled sets; KEP-6277 uses `PodGroupInitiallyScheduled` to answer whether a set's group was ever placed |
 | Users and dashboards | A direct answer to "is this gang intact", with a transition timestamp |
+
+#### LeaderWorkerSet integration sketch
+
+This is a sketch to discuss with LWS maintainers, not an agreed design. LWS
+caches the PodGroups it owns, and each member names its PodGroup in
+`spec.schedulingGroup`, so LWS can read the condition without listing worker
+pods.
+
+- **Admitted groups that are still binding.** When a PodGroup's `minCount`
+  equals its membership, which is the LWS default and required in role mode,
+  `PodGroupSatisfied=True` means that every member is assumed or bound. A
+  leader that still shows `PodScheduled=False` is then being bound, and LWS
+  would not count it in the `Progressing` reason `GroupUnschedulable` or
+  record the `GroupUnschedulable` event for it. Recreation decisions do not
+  change, because `RecreateGroupAfterStart` holds a starting group and an
+  unschedulable one alike.
+- **Groups that formed and lost members.** A PodGroup with
+  `PodGroupInitiallyScheduled=True` and `PodGroupSatisfied=False` belongs to a
+  group that has fewer than `minCount` members scheduled. That alone does not
+  mean the group is unschedulable: a replacement may not be created or tried
+  yet. LWS could report such replicas as below their gang minimum, workers
+  included, and list pods only for them to tell a replacement that is still
+  starting from one that the scheduler failed to place.
+- **No condition.** The condition is absent until the group first forms, and
+  also when the feature gate is off or another scheduler placed the group. LWS
+  then keeps its current pod-based checks.
+
+For a new group's first placement, `PodGroupInitiallyScheduled` on its new
+PodGroups already says whether the scheduler admitted the group (`True`,
+written right after the members are assumed) or failed to place it (`False`,
+reason `Unschedulable`), workers included, and LWS can use it without this
+KEP. If the Bindings then fail, the scheduler forgets the members, but
+`PodGroupInitiallyScheduled` stays `True`. `PodGroupSatisfied` turns `False`
+once the count drops below `minCount`.
+
+The gang that spans the whole LeaderWorkerSet keeps one PodGroup while its
+replicas are recreated, so there `PodGroupInitiallyScheduled` stays `True`
+after the first placement. `PodGroupSatisfied` then says whether the gang is at
+`minCount` now, and a missing member's `PodScheduled` condition still says
+whether the scheduler failed to place it.
 
 ### Test Plan
 
@@ -530,8 +603,6 @@ unit and integration coverage that this KEP extends.
 - Condition implemented, written on transitions, and documented in the API
   field comment.
 - Unit and integration tests above.
-- At least one consumer listed under [Consumers](#consumers) has a design
-  that reads the condition.
 
 #### Beta
 
@@ -539,6 +610,8 @@ unit and integration coverage that this KEP extends.
 - Transition and status update metrics in place, and the write-rate
   measurement in the scalability section confirmed on a large cluster,
   including backfill after the gate is enabled.
+- At least one true workload controller (for example LeaderWorkerSet) has
+  designed the integration with the condition.
 - Feedback from at least two consumers.
 - Semantics for `CompositePodGroup` hierarchies resolved, including whether a
   `CompositePodGroup` gets an equivalent condition (see
@@ -741,6 +814,10 @@ transition writer.
   added for alpha in v1.39.
 - 2026-12-02: `PodGroup` GA target updated to v1.39, and the alternative of a
   condition that stays `True` recorded.
+- 2026-12-23: LeaderWorkerSet sections updated for
+  [kubernetes-sigs/lws#1129] and [kubernetes-sigs/lws#1132], the consumer
+  design criterion moved from alpha to beta, and a LeaderWorkerSet integration
+  sketch added.
 
 ## Drawbacks
 
@@ -752,10 +829,23 @@ transition writer.
 
 ## Alternatives
 
-**Let each consumer derive it from pods.** This is the status quo. Three
-consumers already do it, LeaderWorkerSet does it wrongly under gang
-scheduling, and none of them can agree with the scheduler during the
-assume-to-bind window.
+**Let each consumer derive it from pods.** This is the status quo, and pods
+answer part of the question: LeaderWorkerSet tells a starting group from an
+unschedulable one by reading `PodScheduled` ([kubernetes-sigs/lws#1129]). But
+no consumer can see assumed members, so each can disagree with the scheduler
+during the assume-to-bind window, and each has to list a group's pods to
+count what the scheduler already counts. `status.nominatedNodeName`, which
+kube-scheduler sets when a member's binding will wait at `Permit` or do
+`PreBind` work (`NominatedNodeNameForExpectation`, beta since v1.35), does not
+close the gap: it is also set for preemption, is not set when binding has no
+such work, and says nothing about the group.
+
+**Give each new group its own PodGroup.** LeaderWorkerSet does this since
+[kubernetes-sigs/lws#1132], so `PodGroupInitiallyScheduled` tells it whether
+each recreated group was placed. That does not cover members replaced in
+place, such as a worker that its StatefulSet recreates, or a PodGroup that
+spans groups which are recreated separately, such as the gang over a whole
+LeaderWorkerSet.
 
 **A separate controller in kube-controller-manager.** [KEP-4671] floated "a
 new, separate component" for live status, and scheduler-plugins maintains its
@@ -818,9 +908,11 @@ and a `PodGroup` owner cannot choose another.
 overrides.** LeaderWorkerSet's `restartPolicy: None` is documented in its API
 as "only the failed pod will be restarted on failure and other pods in the
 group will not be impacted". Nothing in LWS or in its gang KEP
-([kubernetes-sigs/lws#979], whose non-goals list restricts only
-`startupPolicy: LeaderReady` and `RecreateGroupAfterStart`) prevents combining
-that restart policy with a gang `PodGroup`. When one member is lost the
+([kubernetes-sigs/lws#979]) prevents combining that restart policy with a
+gang `PodGroup`. The only startup or restart policies in that KEP's non-goals
+are `startupPolicy: LeaderReady`, which it excludes with a gang that contains
+both the leader and the workers, and `RecreateGroupAfterStart`, which it
+leaves unchanged. When one member is lost the
 promise holds, because three scheduled plus one feasible replacement reaches
 `minCount`. When a node carrying two members of the same group is drained and
 capacity exists for only one replacement, that replacement is withheld. The
@@ -903,6 +995,7 @@ identified consumer and is not proposed.
 [KEP-6089]: /keps/sig-scheduling/6089-was-controller-apis/README.md
 [KEP-6276]: /keps/sig-apps/6276-integrate-workload-with-deployment/README.md
 [KEP-6277]: https://github.com/kubernetes/enhancements/issues/6277
+[KEP-6574]: https://github.com/kubernetes/enhancements/issues/6574
 [kubernetes/kubernetes#136334]: https://github.com/kubernetes/kubernetes/issues/136334
 [kubernetes/kubernetes#140670]: https://github.com/kubernetes/kubernetes/pull/140670
 [kubernetes/kubernetes#141860]: https://github.com/kubernetes/kubernetes/pull/141860
@@ -913,7 +1006,8 @@ identified consumer and is not proposed.
 [kubernetes/enhancements#5671]: https://github.com/kubernetes/enhancements/pull/5671
 [kubernetes/enhancements#6451]: https://github.com/kubernetes/enhancements/pull/6451
 [kubernetes-sigs/lws#979]: https://github.com/kubernetes-sigs/lws/pull/979
-[kubernetes-sigs/lws#1056]: https://github.com/kubernetes-sigs/lws/issues/1056
+[kubernetes-sigs/lws#1129]: https://github.com/kubernetes-sigs/lws/pull/1129
+[kubernetes-sigs/lws#1132]: https://github.com/kubernetes-sigs/lws/pull/1132
 [kubernetes-sigs/jobset#1253]: https://github.com/kubernetes-sigs/jobset/pull/1253
 [WG Workload-Aware Scheduling meeting notes]: https://docs.google.com/document/d/1XSPdK4L3zkAFhAZ3hBQJr2k7JX9CpGD7NeQfujM1PT4
 [scheduler-plugins PodGroup controller]: https://github.com/kubernetes-sigs/scheduler-plugins/blob/master/pkg/controllers/podgroup_controller.go
