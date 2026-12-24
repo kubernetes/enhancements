@@ -158,6 +158,13 @@ If there are no pods in a particular range, then the kubelet does not wait
 for pods in that priority range. Instead, the kubelet immediately skips to the
 next priority class value range.
 
+The same ranges decide which new Pods the kubelet admits during a shutdown. A
+Pod is rejected only once its own range is being terminated or has already been
+terminated. That rule is defined in
+[KEP-2000](/keps/sig-node/2000-graceful-node-shutdown/README.md#pod-admission-during-shutdown)
+and is controlled by the `GracefulNodeShutdownPriorityAwareAdmission` feature
+gate, not by `GracefulNodeShutdownBasedOnPodPriority`.
+
 If this feature is enabled and no configuration is provided, then no ordering
 action will be taken. The rationale is to allow some users to opt out of this
 if they are on a non-systemd distribution or have an older version of systemd

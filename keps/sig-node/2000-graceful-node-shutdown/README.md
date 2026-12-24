@@ -89,14 +89,20 @@ tags, and then generate with `hack/update-toc.sh`.
   - [Background on Linux Shutdown](#background-on-linux-shutdown)
   - [Background on Inhibitors](#background-on-inhibitors)
   - [Implementation](#implementation)
+  - [Pod admission during shutdown](#pod-admission-during-shutdown)
   - [Notes/Constraints/Caveats (Optional)](#notesconstraintscaveats-optional)
   - [Risks and Mitigations](#risks-and-mitigations)
 - [Design Details](#design-details)
+  - [Admission and termination order](#admission-and-termination-order)
   - [Test Plan](#test-plan)
+      - [Unit tests](#unit-tests)
+      - [Integration tests](#integration-tests)
+      - [e2e tests](#e2e-tests)
   - [Graduation Criteria](#graduation-criteria)
     - [Alpha Graduation](#alpha-graduation)
     - [Alpha -&gt; Beta Graduation](#alpha---beta-graduation)
     - [Beta -&gt; GA Graduation](#beta---ga-graduation)
+    - [Priority-aware admission](#priority-aware-admission)
   - [Upgrade / Downgrade Strategy](#upgrade--downgrade-strategy)
   - [Version Skew Strategy](#version-skew-strategy)
 - [Production Readiness Review Questionnaire](#production-readiness-review-questionnaire)
@@ -174,6 +180,11 @@ updates.
 Kubelet should be aware of node shutdown and trigger graceful shutdown of pods
 during a machine shutdown.
 
+During a shutdown the kubelet also decides which new Pods may still start on the
+node. A Pod is admitted until the kubelet starts terminating the Pod's own
+priority range, and rejected after that (see
+[Pod admission during shutdown](#pod-admission-during-shutdown)).
+
 ## Motivation
 
 <!--
@@ -193,6 +204,12 @@ this problem by making the kubelet aware of the underlying node shutdown.
 Kubelet will propagate this signal to pods ensuring they can shutdown as
 gracefully as possible.
 
+The kubelet terminates Pods in priority order during a shutdown. Critical Pods
+are terminated last so that node agents (logging, networking, storage) stay up
+while the workloads that depend on them stop. Priority-aware admission applies
+the same order to new Pods: the kubelet rejects a new Pod only when its priority
+range is being terminated or has already been terminated.
+
 ### Goals
 
 <!--
@@ -206,6 +223,9 @@ know that this has succeeded?
 *   Introduce minimal shutdown delay in order to shutdown node soon as possible
     (but not sooner)
 *   Focus on handling shutdown on systemd based machines
+*   Admit a new Pod during a node shutdown until the kubelet starts
+    terminating the Pod's own priority range, so that a critical Pod can be
+    replaced while regular Pods are still terminating
 
 ### Non-Goals
 
@@ -221,6 +241,19 @@ and make progress.
 *   Provide guarantee to handle all cases of graceful node shutdown, for
     example abrupt shutdown or sudden power cable pull can’t result in graceful
     shutdown
+*   Stop workload controllers from creating Pods that the kubelet will reject
+    during a shutdown
+    ([kubernetes/kubernetes#122912](https://github.com/kubernetes/kubernetes/issues/122912)).
+    [KEP-6249](https://github.com/kubernetes/enhancements/issues/6249) covers
+    that and builds on the admission rule in this KEP
+*   Change the Node conditions or the taints of a node that is shutting down.
+    [kubernetes/kubernetes#142521](https://github.com/kubernetes/kubernetes/issues/142521)
+    also asks for the taints to reflect the shutdown; this KEP covers admission
+    only
+*   Change how the kubelet admits static Pods during a shutdown. A static Pod
+    that arrives during a shutdown is still rejected
+*   Remember a shutdown in progress across a kubelet restart
+    ([kubernetes/kubernetes#122674](https://github.com/kubernetes/kubernetes/issues/122674))
 
 ## Proposal
 
@@ -354,7 +387,9 @@ before the actual node will initiate the shutdown.
 Upon a shutdown occurring, Kubelet will gracefully terminate all the pods
 running on the node and update the Ready condition of the node to false with a
 message `Node Shutting Down`, thereby ensuring new workloads will not get
-scheduled to the node.
+scheduled to the node. Pods that still reach the kubelet during the shutdown
+are handled as described in
+[Pod admission during shutdown](#pod-admission-during-shutdown).
 
 Since some of the pods running on the node are often critical for the the
 workloads running on a node (e.g. logging pod daemonset, kubeproxy, kubedns)
@@ -393,6 +428,63 @@ POC: I’ve prototyped an initial POC
 [here](https://github.com/bobbypage/kubernetes/tree/shutdown) of the proposed
 implementation on the `shutdown` branch.
 
+### Pod admission during shutdown
+
+Today the kubelet rejects every new Pod once a shutdown starts. Its admission
+handler fails the Pod with reason `NodeShutdown`, whatever the Pod's priority,
+until the node powers off or the shutdown is cancelled. Earlier versions of
+this KEP did not describe that behavior. It is recorded here because this
+section changes it.
+
+With the `GracefulNodeShutdownPriorityAwareAdmission` feature gate enabled, the
+kubelet rejects a new Pod only if the Pod's priority range is being terminated
+or has already been terminated. A Pod in a range that has not started
+terminating is admitted, runs, and is terminated with its range.
+
+A priority range is one entry of the kubelet's shutdown configuration:
+
+*   With `ShutdownGracePeriod` and `ShutdownGracePeriodCriticalPods` there are
+    two ranges: regular Pods, and critical Pods (priority `2000000000` and
+    above, which covers `system-cluster-critical` and `system-node-critical`).
+*   With `ShutdownGracePeriodByPodPriority`
+    ([KEP-2712](/keps/sig-node/2712-pod-priority-based-graceful-node-shutdown/README.md))
+    there is one range per configured priority value.
+
+Admission places a Pod in a range the way termination already does. A Pod with
+no priority counts as priority 0. A Pod whose priority falls between two
+configured values belongs to the lower one. A Pod below the lowest configured
+value belongs to the lowest range.
+
+With the two-value configuration, a new Pod is handled as follows:
+
+| Shutdown state                         | Regular Pod | Critical Pod |
+| -------------------------------------- | ----------- | ------------ |
+| No shutdown in progress                | Admitted    | Admitted     |
+| Regular Pods are terminating           | Rejected    | Admitted     |
+| Critical Pods are terminating          | Rejected    | Rejected     |
+| Termination finished, node not yet off | Rejected    | Rejected     |
+| Shutdown cancelled                     | Admitted    | Admitted     |
+
+Static Pods are out of scope. The kubelet keeps rejecting a static Pod that
+arrives during a shutdown, whatever its priority, as it does today. A change to
+that is left to a separate KEP.
+
+What does not change:
+
+*   The order of termination and the grace period of each range.
+*   The upper bound on the length of the shutdown, which is the sum of the
+    configured grace periods. A Pod admitted during the shutdown is terminated
+    inside its own range's grace period and does not extend it.
+*   The Node `Ready` condition is `False` for the whole shutdown.
+*   A rejected Pod is marked `Failed` with reason `NodeShutdown`. A Pod
+    terminated by the shutdown is marked `Failed` with reason `Terminated`.
+*   With the feature gate disabled, the kubelet rejects every new Pod during a
+    shutdown.
+
+The rule is the same on Linux and on Windows nodes
+([KEP-4802](/keps/sig-windows/4802-windows-node-shutdown/README.md)). It does
+not depend on the `GracefulNodeShutdownBasedOnPodPriority` feature gate: with
+that gate disabled, the two-value configuration still gives two ranges.
 
 ### Notes/Constraints/Caveats (Optional)
 
@@ -402,6 +494,33 @@ What are some important details that didn't come across above?
 Go in to as much detail as necessary here.
 This might be a good place to talk about core concepts and how they relate.
 -->
+
+The caveats below apply to
+[Pod admission during shutdown](#pod-admission-during-shutdown).
+
+*   Few Pods reach the kubelet during a shutdown. The node reports
+    `Ready=False`, the node lifecycle controller adds the
+    `node.kubernetes.io/not-ready` taints, and the scheduler places only Pods
+    that tolerate `node.kubernetes.io/not-ready:NoSchedule`. In practice the
+    Pods that arrive are DaemonSet Pods with a blanket toleration (networking,
+    storage and proxy agents), Pods created with `spec.nodeName` already set,
+    and static Pods. Priority-aware admission does not let general workloads
+    onto a node that is shutting down.
+*   Workload controllers do not know the rule. The DaemonSet controller still
+    recreates a Pod that the kubelet terminated during the shutdown, and the
+    kubelet still rejects the replacement, because its priority range is
+    terminating or already terminated
+    ([kubernetes/kubernetes#122912](https://github.com/kubernetes/kubernetes/issues/122912)).
+    [KEP-6249](https://github.com/kubernetes/enhancements/issues/6249)
+    addresses that loop.
+*   Taint-based eviction is unchanged. Pods that carry only the default
+    300-second toleration for `node.kubernetes.io/not-ready:NoExecute` are
+    deleted about five minutes into a shutdown, whatever their priority range.
+    In a longer shutdown, priority order holds only for Pods that tolerate that
+    taint for longer.
+*   The kubelet runs its admission handlers for in-place Pod resizes too. A
+    resize of a Pod whose priority range has not started terminating is no
+    longer rejected because of the shutdown.
 
 ### Risks and Mitigations
 
@@ -436,6 +555,31 @@ Consider including folks who also work outside the SIG or subproject.
 *   OS / Distro does not use systemd or systemd version < 183
     *   Mitigation: Kubelet will not provide graceful shutdown to pods (same as
         today’s existing behavior).
+*   A Pod admitted during a shutdown is not terminated before the node powers
+    off
+    *   The kubelet lists the Pods on the node once, when the shutdown signal
+        arrives, and terminates only those. That is enough while every new Pod
+        is rejected. With priority-aware admission, a Pod admitted after the
+        list was taken would stop with the node: no `preStop` hook, and a
+        status that still says `Running`.
+    *   Mitigation: The kubelet lists the active Pods again at the start of
+        each priority range, after it has recorded that range for admission
+        (see [Admission and termination order](#admission-and-termination-order)).
+*   Kubelet preemption terminates Pods outside the shutdown order
+    *   When a critical Pod does not fit on the node, the kubelet preempts
+        other Pods to make room. A critical Pod admitted during a shutdown can
+        trigger that, and the preempted Pods are terminated at once, not with
+        their priority range.
+    *   Mitigation: None. The kubelet preempts only when the node lacks
+        resources for the critical Pod, and only non-critical Pods or Pods with
+        lower priority than the one being admitted, as it does outside a
+        shutdown.
+*   A Pod starts on a node that is about to power off
+    *   An admitted Pod can pull images and mount volumes shortly before its
+        own priority range is terminated.
+    *   Mitigation: The kubelet terminates the Pod with its range, and a Pod
+        that has not started by then does not start. The shutdown still ends
+        within the configured grace periods.
 
 ## Design Details
 
@@ -475,6 +619,70 @@ Termination of pods will make use of the existing
 from the `kubelet` package and specify the appropriate `gracePeriodOverride` as
 necessary.
 
+### Admission and termination order
+
+[Pod admission during shutdown](#pod-admission-during-shutdown) is only correct
+if admission and termination agree on two things: which priority range a Pod
+belongs to, and which range is being terminated. The kubelet has a single
+source for each.
+
+*   One function maps a Pod to a priority range. Termination and admission both
+    call it.
+*   The shutdown manager keeps one value for the whole shutdown: the range it
+    is terminating, or none when no shutdown is in progress. Only the shutdown
+    manager writes it. The admission handler reads it.
+*   Both live in the code that the Linux and Windows shutdown managers share.
+
+When the shutdown signal arrives, and again each time the kubelet moves to the
+next priority range, the kubelet does three things in this order:
+
+1.  Records the range as the one being terminated. From this point on,
+    admission rejects Pods in this range and in every lower range.
+2.  Lists the active Pods on the node. Today the kubelet does this once, when
+    the signal arrives.
+3.  Terminates the Pods of that range from the new list and waits for them, as
+    it does today.
+
+The order closes the gap between admission and termination. The kubelet adds a
+Pod to its pod manager before it runs admission for it. So when the kubelet
+reaches step 2 for a range, a Pod of that range is in one of two states:
+admission ran before step 1 and the Pod is in the list, or admission ran after
+step 1 and the Pod was rejected. No Pod can be admitted into a range after the
+kubelet has listed it.
+
+Other cases:
+
+*   A Pod that was admitted but has not started when its range is terminated
+    does not start. The kubelet's pod workers accept a termination request for
+    a Pod that has not started yet.
+*   If a range has no Pods, the kubelet moves to the next range at once, as it
+    does today.
+*   Once the last range is terminating, every new Pod is rejected. That stays
+    true after termination finishes, until the node powers off.
+*   When a shutdown is cancelled, the kubelet clears the recorded range and
+    admits every Pod again. The kubelet handles the cancellation after the
+    termination loop has returned, as it does today.
+*   A kubelet that restarts during a shutdown does not know that a shutdown is
+    in progress
+    ([kubernetes/kubernetes#122674](https://github.com/kubernetes/kubernetes/issues/122674)),
+    so it has no recorded range and admits every Pod. This KEP does not change
+    that.
+
+The `GracefulNodeShutdownPriorityAwareAdmission` feature gate controls both the
+admission rule and the per-range Pod list. It is introduced in alpha, disabled
+by default, and it depends on `GracefulNodeShutdown`. On Windows nodes the
+shutdown manager also needs `WindowsGracefulNodeShutdown`. With
+`GracefulNodeShutdownPriorityAwareAdmission` disabled, the kubelet lists the
+Pods once and rejects every new Pod during a shutdown, which is the behavior
+before this change.
+
+The kubelet exposes one new metric,
+`kubelet_graceful_shutdown_admitted_pods_total`: the number of Pods the kubelet
+admitted while a shutdown was in progress. Rejections are already counted in
+`kubelet_admission_rejections_total` with the label `reason="NodeShutdown"`. At
+the start of each priority range the kubelet logs the range and the lowest
+priority it still admits.
+
 ### Test Plan
 
 <!--
@@ -504,6 +712,50 @@ when drafting this test plan.
     *   Pod’s ExecStop and SIGTERM handlers are given
         kubeletConfig.ShutdownGracePeriod for case when gracePeriodSeconds >
         kubeletConfig.ShutdownGracePeriod
+
+The tests below cover
+[Pod admission during shutdown](#pod-admission-during-shutdown)
+(`GracefulNodeShutdownPriorityAwareAdmission`).
+
+##### Unit tests
+
+In `k8s.io/kubernetes/pkg/kubelet/nodeshutdown`, for the Linux and the Windows
+shutdown manager:
+
+*   The function that maps a Pod to a priority range, at each boundary: no
+    priority, below the lowest configured value, equal to a value, between two
+    values, above the highest value
+*   A Pod of a higher range that arrives while a lower range is terminating is
+    admitted, and is terminated when its own range starts
+*   A Pod that arrives after its range was recorded is rejected with reason
+    `NodeShutdown`
+*   Every Pod is rejected once the last range is terminating
+*   A static Pod that arrives during a shutdown is rejected, whatever its
+    priority
+*   A cancelled shutdown clears the recorded range, and every Pod is admitted
+    again
+*   With the feature gate disabled, every Pod is rejected and the Pods are
+    listed once
+*   The cases above with the two-value configuration and with
+    `ShutdownGracePeriodByPodPriority`, and with
+    `GracefulNodeShutdownBasedOnPodPriority` disabled
+
+##### Integration tests
+
+None. The change is inside the kubelet and needs a shutdown signal from the
+node, which the node e2e tests provide.
+
+##### e2e tests
+
+New cases in the existing `GracefulNodeShutdown` node e2e tests
+(`test/e2e_node/node_shutdown_linux_test.go`), which emit a
+`PrepareForShutdown` signal over dbus:
+
+*   While regular Pods are terminating, a new critical Pod runs and is later
+    terminated with the critical Pods. A new regular Pod is rejected with
+    reason `NodeShutdown`
+*   While critical Pods are terminating, a new critical Pod is rejected
+*   After a cancelled shutdown, new Pods run
 
 ### Graduation Criteria
 
@@ -582,6 +834,38 @@ in back-to-back releases.
 * Sufficient number of users using the feature
 * Confident that no further API / kubelet config configuration options changes are needed
 * Close on any remaining open issues & bugs
+* Priority-aware admission during shutdown is enabled by default
+  ([kubernetes/kubernetes#142521](https://github.com/kubernetes/kubernetes/issues/142521))
+
+#### Priority-aware admission
+
+`GracefulNodeShutdownPriorityAwareAdmission` starts in alpha, disabled by
+default. The admission rule is new logic, and it changes what the kubelet does
+with new Pods during a shutdown.
+
+Alpha, v1.39:
+
+* Admission by priority range and the per-range Pod list are implemented for
+  Linux and Windows
+* The unit and node e2e tests in the test plan are in place
+* The [node shutdown documentation](https://kubernetes.io/docs/concepts/cluster-administration/node-shutdown/)
+  describes the new admission rule
+
+Beta:
+
+* Feedback from alpha is addressed
+* The node e2e tests are stable in CI
+* Enabling, disabling and enabling the gate again is tested manually
+* The gate is enabled by default
+
+GA:
+
+* `GracefulNodeShutdown` is GA. The new gate declares a dependency on it, and
+  a feature gate cannot be more stable than a gate it depends on, so the two
+  graduate together or `GracefulNodeShutdown` goes first
+* The gate has been enabled by default for at least two releases
+* No open issue requires disabling the gate
+* The gate is locked to enabled and later removed
 
 ### Upgrade / Downgrade Strategy
 
@@ -597,7 +881,13 @@ enhancement:
   cluster required to make on upgrade, in order to make use of the enhancement?
 -->
 
-n/a
+Graceful node shutdown itself needs no upgrade or downgrade handling.
+
+Priority-aware admission keeps no state on disk or in the API. A kubelet
+upgraded to a version where `GracefulNodeShutdownPriorityAwareAdmission` is
+enabled admits Pods by priority range during its next shutdown. A kubelet that
+is downgraded, or restarted with the gate disabled, rejects every new Pod
+during a shutdown again. No configuration change is needed in either direction.
 
 ### Version Skew Strategy
 
@@ -614,7 +904,16 @@ enhancement:
   CRI or CNI may require updating that component before the kubelet.
 -->
 
-n/a
+The admission decision is local to the kubelet. It reads nothing from the API
+server and no control plane component takes part, so there is no skew between
+the kubelet and the control plane.
+
+Nodes in one cluster can run kubelets with and without priority-aware
+admission. Older kubelets reject every new Pod during a shutdown; newer ones
+admit by priority range. A component that wants to predict the kubelet's
+decision cannot tell the two apart from this KEP alone. Publishing the
+kubelet's shutdown state is part of
+[KEP-6249](https://github.com/kubernetes/enhancements/issues/6249).
 
 ## Production Readiness Review Questionnaire
 
@@ -651,6 +950,9 @@ _This section must be completed when targeting alpha to a release._
     - Feature gate name: `GracefulNodeShutdown`
     - Components depending on the feature gate:
       - `kubelet`
+    - Feature gate name: `GracefulNodeShutdownPriorityAwareAdmission`
+    - Components depending on the feature gate:
+      - `kubelet`
   - [ ] Other
     - Describe the mechanism:
     - Will enabling / disabling the feature require downtime of the control
@@ -666,6 +968,12 @@ _This section must be completed when targeting alpha to a release._
 
     * The main behavior change is that during a node shutdown, pods running on
       the node will be terminated gracefully.
+    * `GracefulNodeShutdownPriorityAwareAdmission` changes what happens to new
+      Pods during a shutdown, on nodes where graceful node shutdown is
+      configured. A Pod whose priority range has not started terminating is
+      admitted and runs until its range is terminated. Before, every new Pod
+      was rejected. Nodes with no shutdown grace period configured are not
+      affected.
 
 * **Can the feature be disabled once it has been enabled (i.e. can we roll back
   the enablement)?**
@@ -675,11 +983,16 @@ _This section must be completed when targeting alpha to a release._
 
     * Yes, the feature can be disabled by either disabling the feature gate, or
       setting `kubeletConfig.ShutdownGracePeriod` to 0 seconds.
+    * `GracefulNodeShutdownPriorityAwareAdmission` can be disabled on its own,
+      with a kubelet restart. The kubelet then rejects every new Pod during a
+      shutdown, as it did before. Running Pods are not affected.
 
 * **What happens if we reenable the feature if it was previously rolled back?**
 
     * Kubelet will attempt to perform graceful termination of pods during a
         node shutdown.
+    * With `GracefulNodeShutdownPriorityAwareAdmission` reenabled, the kubelet
+      admits Pods by priority range from its next shutdown on.
 
 * **Are there any tests for feature enablement/disablement?**
   The e2e framework does not currently support enabling or disabling feature
@@ -688,6 +1001,8 @@ _This section must be completed when targeting alpha to a release._
   conversion tests if API types are being modified.
 
     *   n/a
+    *   Unit tests will run the shutdown manager with
+        `GracefulNodeShutdownPriorityAwareAdmission` enabled and disabled.
 
 ### Rollout, Upgrade and Rollback Planning
 
@@ -699,9 +1014,20 @@ _This section must be completed when targeting beta graduation to a release._
 
 This feature should not impact rollouts.
 
+Priority-aware admission acts only on a node that is shutting down, and only on
+Pods that arrive during the shutdown. If it goes wrong, the visible effect is
+one of two things: a Pod starts on a node that is shutting down when it should
+have been rejected, or a critical Pod is rejected when it should have been
+admitted. Workloads on other nodes are not affected.
+
 * **What specific metrics should inform a rollback?**
 
 N/A.
+
+For priority-aware admission, no metric by itself. The signal is a Pod on a
+node that was shut down whose status still says `Running`, without the
+`DisruptionTarget` condition. That can mean the kubelet admitted the Pod during
+the shutdown and did not terminate it.
 
 * **Were upgrade and rollback tested? Was the upgrade->downgrade->upgrade path tested?**
   Describe manual testing that was done and the outcomes.
@@ -710,6 +1036,12 @@ N/A.
 
 The feature is part of kubelet config so updating kubelet config should
 enable/disable the feature; upgrade/downgrade is N/A.
+
+Priority-aware admission keeps no state on disk or in the API, so an upgrade, a
+downgrade or a gate change has nothing to migrate. The kubelet reads the gate
+when it starts and applies it from its next shutdown. A manual run that enables,
+disables and enables the gate again is a beta criterion (see
+[Priority-aware admission](#priority-aware-admission)).
 
 * **Is the rollout accompanied by any deprecations and/or removals of features, APIs,
 fields of API types, flags, etc.?**
@@ -728,6 +1060,9 @@ _This section must be completed when targeting beta graduation to a release._
 
 Check if the feature gate and kubelet config settings are enabled on a node.
 
+For priority-aware admission, `kubelet_graceful_shutdown_admitted_pods_total`
+is greater than zero on a node that admitted a Pod during a shutdown.
+
 * **What are the SLIs (Service Level Indicators) an operator can use to determine
 the health of the service?**
   - [ ] Metrics
@@ -738,6 +1073,12 @@ the health of the service?**
     - Details:
 
 N/A
+
+For priority-aware admission the kubelet exposes
+`kubelet_graceful_shutdown_admitted_pods_total` and
+`kubelet_admission_rejections_total{reason="NodeShutdown"}`. Both count
+admission decisions during a shutdown. Neither is a health signal with a
+threshold.
 
 * **What are the reasonable SLOs (Service Level Objectives) for the above SLIs?**
   At a high level, this usually will be in the form of "high percentile of SLI
@@ -865,6 +1206,27 @@ The feature does not depend on the API server / etcd.
       Not required until feature graduated to beta.
     - Testing: Are there any tests for failure mode? If not, describe why.
 
+  - A Pod admitted during a shutdown is not terminated before the node powers
+    off
+    - Detection: The Pod's status stays `Running` after the node is gone, with
+      no `DisruptionTarget` condition.
+    - Mitigations: Disable `GracefulNodeShutdownPriorityAwareAdmission` on the
+      kubelet.
+    - Diagnostics: At verbosity 1 the kubelet logs each priority range when it
+      starts terminating it, and each Pod it terminates.
+    - Testing: Unit test for a Pod admitted in one range and terminated in its
+      own.
+  - A critical Pod is rejected while regular Pods are terminating
+    - Detection: `kubelet_admission_rejections_total{reason="NodeShutdown"}`
+      increases, and the Pod is `Failed` with reason `NodeShutdown`.
+    - Mitigations: Check that `GracefulNodeShutdownPriorityAwareAdmission` is
+      enabled and that the Pod's `spec.priority` puts it in a range that has
+      not started terminating. A static Pod is always rejected during a
+      shutdown.
+    - Diagnostics: The kubelet logs `Pod admission denied` with the reason at
+      the default verbosity.
+    - Testing: Unit and node e2e tests for admission by priority range.
+
 * **What steps should be taken if SLOs are not being met to determine the problem?**
 
 [supported limits]: https://git.k8s.io/community//sig-scalability/configs-and-limits/thresholds.md
@@ -889,6 +1251,10 @@ Major milestones might include:
 *   2020-10-02 - [Initial KEP approved](https://github.com/kubernetes/enhancements/pull/2001)
 *   2020-11-12 - [Initial Alpha implementation merged for k8s 1.20](https://github.com/kubernetes/kubernetes/pull/96129)
 *   2020-11-20 - [Docs merged](https://github.com/kubernetes/website/pull/24918)
+*   2026-11-30 - KEP updated with priority-aware Pod admission during shutdown
+    ([kubernetes/kubernetes#142521](https://github.com/kubernetes/kubernetes/issues/142521)),
+    behind the `GracefulNodeShutdownPriorityAwareAdmission` feature gate,
+    targeting alpha in v1.39
 
 ## Drawbacks
 
@@ -935,6 +1301,43 @@ information to express the idea and why it was not acceptable.
 * Provide more configuration options on how to split time during shutdown (e.g.
   split between critical pods and user workloads). Need more feedback from the
   community here.
+
+Alternatives considered for
+[Pod admission during shutdown](#pod-admission-during-shutdown):
+
+* Keep rejecting every Pod, and have workload controllers stop creating Pods
+  for a node that is shutting down.
+    * The node would still run without a critical agent whenever that agent's
+      Pod is replaced during the shutdown. Holding Pods back in controllers is
+      [KEP-6249](https://github.com/kubernetes/enhancements/issues/6249). It
+      builds on priority-aware admission and does not replace it.
+* Change admission under the `GracefulNodeShutdown` feature gate, with no new
+  gate.
+    * The only way to turn the change off would be to turn graceful node
+      shutdown off.
+* Put the change under `GracefulNodeShutdownBasedOnPodPriority`.
+    * The two-value configuration gives two priority ranges with that gate
+      disabled, so the fix has to work without it.
+* Introduce the new gate in beta, enabled by default, as a bug fix.
+    * The
+      [feature gate guidance](https://git.k8s.io/community/contributors/devel/sig-architecture/feature-gates.md)
+      allows that for a bug fix that needs an off switch. WG Node Lifecycle
+      asked for alpha: the admission rule is new logic, and it changes what the
+      kubelet does with new Pods during a shutdown. The cost is that the
+      rejection of critical Pods stays the default for at least one more
+      release.
+* Admit critical Pods and reject the rest, without looking at priority ranges.
+    * That fits the two-value configuration only. With
+      `ShutdownGracePeriodByPodPriority` the kubelet would admit Pods whose
+      range was already terminated, and reject Pods whose range had not
+      started.
+* Apply the admission rule to static Pods, or always admit them.
+    * WG Node Lifecycle asked to keep static Pods out of this change. The
+      kubelet keeps rejecting a static Pod that arrives during a shutdown, and
+      a change for static Pods can get its own KEP.
+    * A note for that KEP: always admitting static Pods leaves a gap. A static
+      Pod admitted after its priority range was listed is on no later Pod
+      list, so the kubelet would never terminate it.
 
 ## Infrastructure Needed (Optional)
 

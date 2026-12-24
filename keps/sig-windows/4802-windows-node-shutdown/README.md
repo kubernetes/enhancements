@@ -195,7 +195,15 @@ The poc of the implementation can be found [here](https://github.com/zylxjtu/kub
 
 ### Notes/Constraints/Caveats (Optional)
 
-n/a
+With the `GracefulNodeShutdownPriorityAwareAdmission` feature gate enabled, the
+kubelet on a Windows node admits new Pods during a shutdown by priority range,
+as it does on Linux: a Pod is rejected only once its own priority range is being
+terminated or has already been terminated. The rule is defined in
+[KEP-2000](/keps/sig-node/2000-graceful-node-shutdown/README.md#pod-admission-during-shutdown).
+The gate depends on `GracefulNodeShutdown`, and on a Windows node the shutdown
+manager also needs `WindowsGracefulNodeShutdown`. With
+`GracefulNodeShutdownPriorityAwareAdmission` disabled, the kubelet rejects every
+new Pod during a shutdown, as it does today.
 
 ### Risks and Mitigations
 
