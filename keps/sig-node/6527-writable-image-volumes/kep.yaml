@@ -1,0 +1,44 @@
+title: Writable Image Volumes
+kep-number: 6527
+authors:
+  - "@Pcmhacker-piro"
+owning-sig: sig-node
+participating-sigs:
+  - sig-storage
+status: provisional
+creation-date: 2026-12-17
+reviewers:
+  - "@saschagrunert"
+  - "@haircommander"
+  - "@SergeyKanzhelev"
+  - "@jsafrane"
+approvers:
+  - "@mrunalp"
+  - "@dchen1107"
+
+see-also:
+  - "/keps/sig-node/4639-oci-volume-source"
+  - "/keps/sig-node/5328-node-declared-features"
+  - "/keps/sig-node/5823-pod-level-checkpoint-restore"
+  - "/keps/sig-node/2008-forensic-container-checkpointing"
+
+stage: alpha
+
+latest-milestone: "v1.39"
+
+milestone:
+  alpha: "v1.39"
+
+feature-gates:
+  - name: WritableImageVolume
+    components:
+      - kube-apiserver
+      - kube-scheduler
+      - kubelet
+disable-supported: true
+
+metrics:
+  - "image_volume_requested_total"
+  - "image_volume_mounted_succeed_total"
+  - "image_volume_mounted_errors_total"
+  - "writable_image_volume_requested_total"
