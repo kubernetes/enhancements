@@ -3,7 +3,7 @@ kep-number: 6356
 authors:
   - "@pohly"
 owning-sig: sig-testing
-status: implementable
+status: implemented
 creation-date: 2026-09-14
 reviewers:
   - "@aojea"
