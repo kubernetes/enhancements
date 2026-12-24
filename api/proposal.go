@@ -162,7 +162,7 @@ func (k *KEPHandler) Parse(in io.Reader) (*Proposal, error) {
 	var body bytes.Buffer
 	for scanner.Scan() {
 		line := scanner.Text() + "\n"
-		if strings.Contains(line, "---") {
+		if strings.TrimSpace(line) == "---" {
 			count++
 			continue
 		}
