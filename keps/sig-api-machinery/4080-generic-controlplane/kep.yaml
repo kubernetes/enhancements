@@ -1,19 +1,40 @@
-name: generic-controlplane
-title: Add generic control plane staging repository(ies)
+title: Add generic control plane staging repository
 kep-number: "4080"
 authors:
   - "@sttts"
   - "@MikeSpreitzer"
+  - "@s-urbaniak"
 owning-sig: sig-api-machinery
 participating-sigs:
   - sig-api-machinery
   - sig-architecture
+  - sig-auth
 reviewers:
   - "@dims" # wg-code-organization
 approvers:
   - "@deads2k"
   - "@jpbetz"
 creation-date: "2023-06-01"
-last-updated: v1.27
-status: provisional
-stage: alpha
+last-updated: "2026-12-02"
+status: implementable
+
+# Code organization only: no feature gate and no user-visible behavior change,
+# so there is no alpha/beta. "stable" marks the end state described in the KEP.
+stage: stable
+
+# The most recent milestone for which work toward delivery of this KEP has been
+# done. This can be the current (upcoming) milestone, if it is being actively
+# worked on.
+latest-milestone: "v1.39"
+
+# The milestone at which this feature was, or is targeted to be, at each stage.
+milestone:
+  stable: "v1.41"
+
+# The following PRR answers are required at alpha release
+# List the feature gate name and the components for which it must be enabled
+feature-gates: [] # not applicable, code moves only
+disable-supported: false # nothing to disable, see PRR
+
+# The following PRR answers are required at beta release
+metrics: [] # not applicable
