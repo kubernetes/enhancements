@@ -1,0 +1,73 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="290" viewBox="0 0 1000 290" font-family="Helvetica, Arial, sans-serif">
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#555"/>
+    </marker>
+  </defs>
+  <rect width="1000" height="290" fill="#fff"/>
+
+  <style>
+    .title { font-size: 18px; font-weight: bold; fill: #222; }
+    .label { font-size: 12.5px; fill: #222; text-anchor: middle; }
+    .cap { font-size: 11px; fill: #666; text-anchor: middle; }
+    .node { fill: #fff; stroke: #222; stroke-width: 1.5; }
+    .bad { fill: #fff; stroke: #D93025; stroke-width: 2; }
+    .pod { fill: #F0993A; }
+    .sim { fill: #F0993A; opacity: 0.45; }
+    .hint { fill: #F0993A; fill-opacity: 0.2; stroke: #F0993A; stroke-width: 1.5; stroke-dasharray: 5 3; }
+    .flow { stroke: #555; stroke-width: 1.5; fill: none; marker-end: url(#arrow); }
+  </style>
+
+  <!-- ===== Problem ===== -->
+  <text class="title" x="20" y="28">The churn loop</text>
+
+  <!-- P1 cx=105 -->
+  <text class="label" x="105" y="60">Pod starts boosted:</text>
+  <text class="label" x="105" y="76">3 CPU on a 4 CPU node</text>
+  <rect class="node" x="25" y="105" width="160" height="70"/>
+  <rect class="pod" x="25" y="125" width="120" height="50"/>
+  <text class="cap" x="105" y="192">4 CPU node</text>
+  <path class="flow" d="M190,140 L215,140"/>
+
+  <!-- P2 cx=300 -->
+  <text class="label" x="300" y="60">Pod autoscaler shrinks</text>
+  <text class="label" x="300" y="76">it in place to 500m</text>
+  <rect class="node" x="220" y="105" width="160" height="70"/>
+  <rect class="pod" x="220" y="125" width="20" height="50"/>
+  <text class="cap" x="300" y="192">4 CPU node</text>
+  <path class="flow" d="M385,140 L410,140"/>
+
+  <!-- P3 cx=495 -->
+  <text class="label" x="495" y="60">Node autoscaler simulates:</text>
+  <text class="label" x="495" y="76">500m fits on a 2 CPU node,</text>
+  <text class="label" x="495" y="92">so it evicts the pod</text>
+  <rect class="node" x="455" y="105" width="80" height="70"/>
+  <rect class="sim" x="455" y="125" width="20" height="50"/>
+  <text class="cap" x="495" y="192">2 CPU node</text>
+  <path class="flow" d="M545,140 L600,140"/>
+
+  <!-- P4 cx=690 -->
+  <text class="label" x="690" y="60">Replacement is admitted</text>
+  <text class="label" x="690" y="76">at 3 CPU and does not fit</text>
+  <rect class="bad" x="630" y="105" width="80" height="70"/>
+  <rect class="pod" x="630" y="125" width="120" height="50"/>
+  <rect x="630" y="105" width="80" height="70" fill="none" stroke="#D93025" stroke-width="2"/>
+  <text class="cap" x="670" y="192">2 CPU node</text>
+  <path class="flow" d="M760,140 L800,140"/>
+
+  <!-- P5 cx=885 -->
+  <text class="label" x="885" y="60">Node autoscaler launches</text>
+  <text class="label" x="885" y="76">a 4 CPU node again</text>
+  <rect class="node" x="805" y="105" width="160" height="70"/>
+  <rect class="pod" x="805" y="125" width="120" height="50"/>
+  <text class="cap" x="885" y="192">4 CPU node</text>
+
+  <!-- loop back -->
+  <path class="flow" d="M885,202 C885,232 105,232 105,202"/>
+  <text class="cap" x="495" y="246">repeats every few minutes</text>
+
+  <rect class="pod" x="25" y="264" width="16" height="12"/>
+  <text x="48" y="274" font-size="11" fill="#444">pod's current requests</text>
+  <rect class="sim" x="200" y="264" width="16" height="12"/>
+  <text x="223" y="274" font-size="11" fill="#444">pod placed in simulation</text>
+</svg>
