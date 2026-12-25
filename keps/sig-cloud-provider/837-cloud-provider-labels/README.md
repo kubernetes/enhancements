@@ -24,7 +24,9 @@
     - [Story 2: a team depends on a chart it cannot change yet](#story-2-a-team-depends-on-a-chart-it-cannot-change-yet)
   - [Risks and Mitigations](#risks-and-mitigations)
 - [Design Details](#design-details)
+  - [What counts as use](#what-counts-as-use)
   - [Usage metric](#usage-metric)
+  - [Read metric](#read-metric)
   - [Correction metric](#correction-metric)
   - [GA labels as the source of truth](#ga-labels-as-the-source-of-truth)
   - [<code>RejectDeprecatedTopologyLabels</code>: the admission plugin](#rejectdeprecatedtopologylabels-the-admission-plugin)
@@ -94,7 +96,7 @@ The GA labels shipped in v1.17 and the beta labels were deprecated in the same r
 
 This update replaces the v1.21 steps with a removal plan that starts in v1.39:
 
-* `kube-apiserver` counts use of the beta labels in a metric.
+* `kube-apiserver` counts use of the beta labels in two metrics: one for selectors stored in objects, one for label selectors in read requests.
 * The `RejectDeprecatedTopologyLabels` feature gate rejects new use of the beta labels while existing use burns down.
 * The `OmitDeprecatedTopologyLabels` feature gate stops the cloud controller manager from writing the beta labels to new nodes.
 * Each gate locks on only once the metric shows the beta labels are no longer relied on: `RejectDeprecatedTopologyLabels` no earlier than v1.44, `OmitDeprecatedTopologyLabels` no earlier than v1.45.
@@ -118,7 +120,7 @@ A release note is not enough to remove labels that have worked in node selectors
 
 * promote cloud provider node/volume labels to GA with minimal visible changes to users.
 * remove the usage of "beta" cloud provider node/volume labels without breaking compatibility guaranetees. This will span many Kubernetes versions as per the Kubernetes deprecation policy.
-* give cluster admins a metric that shows where the beta labels are still used, before anything is rejected.
+* give cluster admins metrics that show where the beta labels are still used, in stored objects and in read requests, before anything is rejected.
 * make the GA labels the source of truth wherever a component reads or reconciles both sets (`labelReconcileInfo`, `GetZoneKey`).
 * block new use of the beta labels in objects that people author, with a per-namespace opt-out, while existing use burns down.
 * stop writing the beta labels to newly registered nodes.
@@ -164,7 +166,7 @@ The plan follows the bar set on [kubernetes/enhancements#837](https://github.com
 
 | Release | Feature gates | What changes |
 | --- | --- | --- |
-| v1.39 | none | Usage metric and correction metric ship. The GA labels become the source of truth. The cloud node controller still writes both sets. |
+| v1.39 | none | Usage, read and correction metrics ship. The GA labels become the source of truth. The cloud node controller still writes both sets. |
 | v1.40 | both alpha, off by default | `RejectDeprecatedTopologyLabels` and `OmitDeprecatedTopologyLabels` are available. |
 | v1.41 | `RejectDeprecatedTopologyLabels` beta, on by default | New use of the beta labels is rejected. A namespace can opt out. |
 | v1.42 | no change | Burn down. Metric numbers are recorded in this KEP. |
@@ -179,6 +181,8 @@ The two lock-on releases are the earliest possible. Each gate locks on only when
 No feature gate. Nothing is rejected and no label is removed.
 
 * `kube-apiserver` increments `apiserver_deprecated_node_label_usage_total` each time it emits the existing deprecation warning for a beta label.
+* The deprecation warning also covers `topologyKey` in pod affinity and anti-affinity terms, which it does not cover today.
+* `kube-apiserver` increments `apiserver_deprecated_node_label_selector_requests_total` each time a list, watch or deletecollection request on nodes or `PersistentVolume` objects selects on a beta label, and returns a warning on that request.
 * The cloud node controller increments `cloud_node_controller_topology_label_corrections_total` each time it corrects a label that disagrees with its counterpart.
 * `labelReconcileInfo` in the cloud node controller switches its primary key to the GA label. It still adds the beta label when the beta label is missing.
 * `GetZoneKey` reads the GA keys first and falls back to the beta keys.
@@ -236,6 +240,7 @@ A team installs a third-party Helm chart that sets `beta.kubernetes.io/instance-
 Risks added by the removal plan, each with its mitigation:
 
 * **A workload that selects on a beta label stops scheduling onto new nodes** once `OmitDeprecatedTopologyLabels` is on. Mitigation: the usage metric ships in v1.39, four releases before the gate is on by default. The gate turns on by default only after two releases of usage data, and an admin can turn it off until it locks.
+* **A client that lists nodes with a beta label selector stops seeing new nodes** once `OmitDeprecatedTopologyLabels` is on. The request succeeds and returns fewer nodes, so nothing fails visibly. Mitigation: the read metric, the warning on the response and the audit annotation ship in v1.39, and the read metric is part of the criteria for turning the gate on by default.
 * **Users of a managed control plane cannot set feature gates.** They depend on their provider to hold a gate off. Mitigation: the per-namespace opt-out needs only write access to the namespace, and providers get the v1.41 and v1.42 usage data before the node-side change in v1.43.
 * **The rejection blocks a deploy.** A fresh `helm install`, or a GitOps tool that deletes and recreates a Deployment, is a CREATE. Mitigation: the error names the GA label, and the namespace opt-out restores the old behavior for that namespace. An update to an object that already carries the key is never rejected.
 * **A fake controller `ownerReference` skips the rejection.** Accepted. The check is a deprecation ratchet, not a security control, and the usage metric still counts the Pod.
@@ -246,6 +251,18 @@ Risks added by the removal plan, each with its mitigation:
 
 The sections below define the pieces of the [Removal plan](#removal-plan).
 
+### What counts as use
+
+"Use" of a beta label means one of three things. The plan measures the first two.
+
+| Kind of use | Example | How it is measured |
+| --- | --- | --- |
+| A selector stored in an object | A `Deployment` with `failure-domain.beta.kubernetes.io/zone` in `nodeSelector` | [Usage metric](#usage-metric), on create and update |
+| A label selector in a read request | `kubectl get nodes -l failure-domain.beta.kubernetes.io/zone=us-east-1a` | [Read metric](#read-metric), on list, watch and deletecollection |
+| A client that fetches objects and reads the label from them | A controller that lists every node and reads `node.Labels` in its own code | Not visible to `kube-apiserver`. Found by source inventory. |
+
+The usage metric moves only when an object is written. An object stored before v1.39 and never updated is not counted. Pods are the case that covers most workloads: every Pod that a controller creates from an older template is a new write and is counted.
+
 ### Usage metric
 
 `apiserver_deprecated_node_label_usage_total` is a counter in `kube-apiserver`, at `ALPHA` stability, from v1.39. It has no feature gate.
@@ -254,7 +271,7 @@ The sections below define the pieces of the [Removal plan](#removal-plan).
 | --- | --- |
 | `label` | The deprecated key, for example `failure-domain.beta.kubernetes.io/zone`. |
 | `resource` | The resource in the request, for example `pods`, `deployments`, `storageclasses`. |
-| `field` | `nodeSelector`, `nodeAffinity`, `topologySpreadConstraints`, `allowedTopologies`, `nodeTopology` or `scheduling`. |
+| `field` | `nodeSelector`, `nodeAffinity`, `topologySpreadConstraints`, `podAffinity`, `podAntiAffinity`, `allowedTopologies`, `nodeTopology` or `scheduling`. |
 | `verb` | `create` or `update`. |
 
 `kube-apiserver` increments the counter wherever it already emits the deprecation warning, which is every place that calls `GetNodeLabelDeprecatedMessage`:
@@ -264,9 +281,30 @@ The sections below define the pieces of the [Removal plan](#removal-plan).
 * `PersistentVolume` `nodeAffinity` (`pkg/api/persistentvolume/util.go`).
 * `RuntimeClass` `scheduling.nodeSelector` (`pkg/api/node/util.go`).
 
+Pod affinity and anti-affinity terms do not get the warning today: `warningsForPodAffinityTerms` checks only for a null `labelSelector`. From v1.39 a beta key in `podAffinity` or `podAntiAffinity` `topologyKey` gets the same warning and is counted.
+
 One request adds one to each `label`, `resource`, `field` series it touches, however many times the key appears in the object. The `verb` label separates new objects from controllers and users re-applying existing ones.
 
 `GetNodeLabelDeprecatedMessage` also covers `beta.kubernetes.io/arch` and `beta.kubernetes.io/os`. The counter includes them under their own `label` values. The feature gates in this KEP act only on the three cloud provider labels.
+
+### Read metric
+
+`apiserver_deprecated_node_label_selector_requests_total` is a counter in `kube-apiserver`, at `ALPHA` stability, from v1.39. It has no feature gate.
+
+| Label | Values |
+| --- | --- |
+| `label` | The deprecated key named in the label selector of the request. |
+| `resource` | `nodes` or `persistentvolumes`, the two resources whose objects carry these labels. |
+| `verb` | `list`, `watch` or `deletecollection`. |
+
+`kube-apiserver` increments the counter when a request on one of those resources carries a label selector that names a deprecated key, with any operator. The same request also gets:
+
+* A warning in the response, with the same text as the warning for stored selectors. `kubectl` and client libraries show it to the caller.
+* An audit annotation, `k8s.io/deprecated-label-selector`, with the key as its value. The audit event already carries the user and the user agent, so an admin can find which client sent the request. The metric has no client label because user agents are unbounded.
+
+Read requests are never rejected, with either gate on.
+
+This metric matters most for `OmitDeprecatedTopologyLabels`. A client that lists nodes with a beta label selector does not see a node registered after that gate is on, and the request still succeeds. The read metric is the signal for that failure before it happens.
 
 ### Correction metric
 
@@ -297,7 +335,7 @@ The plugin checks these objects for the three beta keys:
 
 | Object | Fields | When the gate is on |
 | --- | --- | --- |
-| Pod templates in `Deployment`, `ReplicaSet`, `StatefulSet`, `DaemonSet`, `Job`, `CronJob`, `ReplicationController`, `PodTemplate` | `nodeSelector`, `nodeAffinity`, `topologySpreadConstraints[].topologyKey` | Rejected |
+| Pod templates in `Deployment`, `ReplicaSet`, `StatefulSet`, `DaemonSet`, `Job`, `CronJob`, `ReplicationController`, `PodTemplate` | `nodeSelector`, `nodeAffinity`, `topologySpreadConstraints[].topologyKey`, `podAffinity` and `podAntiAffinity` `topologyKey` | Rejected |
 | `Pod` with no controller `ownerReference` | same as above | Rejected |
 | `Pod` with a controller `ownerReference` | same as above | Warning only |
 | `StorageClass` | `allowedTopologies` | Rejected |
@@ -356,8 +394,9 @@ The inventory for [kubernetes/kubernetes#142011](https://github.com/kubernetes/k
 Coverage numbers are recorded here before the first implementation PR merges.
 
 - `k8s.io/kubernetes/pkg/api/node`: metric increment per key and field.
-- `k8s.io/kubernetes/pkg/api/pod`: metric increment for pods and pod templates, on create and on update.
+- `k8s.io/kubernetes/pkg/api/pod`: metric increment for pods and pod templates, on create and on update, and the new warning for `topologyKey` in pod affinity and anti-affinity terms.
 - `k8s.io/kubernetes/pkg/api/storage` and `k8s.io/kubernetes/pkg/api/persistentvolume`: metric increment.
+- The `kube-apiserver` list, watch and deletecollection handling (package named in the implementation PR): the read metric, the warning and the audit annotation on `nodes` and `persistentvolumes`, and no count for other resources or other keys.
 - `k8s.io/kubernetes/plugin/pkg/admission/deprecatedtopologylabels` (new): every row of the table above with the gate on and off, the CREATE and UPDATE rule, the namespace opt-out, and the opt-out being ignored once the gate is locked.
 - `k8s.io/cloud-provider/controllers/node`: GA as primary key, the beta-only node case, both gate states at registration and at reconcile, and the correction metric.
 - `k8s.io/component-helpers/node/topology`: `GetZoneKey` with GA only, beta only, both, and both with different values.
@@ -371,6 +410,7 @@ Coverage numbers are recorded here before the first implementation PR merges.
   - The same create is admitted in a namespace with the opt-out label.
   - A `Pod` with a controller `ownerReference` is admitted.
 - `kube-apiserver` with the gate off: all of the above are admitted, with the warning and the metric.
+- `kube-apiserver` in either gate state: a list of nodes with a beta label selector succeeds, returns the warning, increments the read metric and writes the audit annotation.
 - Cloud node controller with `OmitDeprecatedTopologyLabels` on: a new node gets only the GA labels; an existing node keeps its beta labels. With the gate turned off again, the new node gets its beta labels on the next reconcile.
 
 ##### e2e tests
@@ -386,7 +426,8 @@ Labels for zones, regions and instance-type have been beta since v1.3, they are 
 
 #### Removal plan: v1.39, no gate
 
-- Both metrics are implemented and documented on the well-known labels page.
+- The three metrics are implemented and documented on the well-known labels page.
+- The deprecation warning covers `topologyKey` in pod affinity and anti-affinity terms.
 - The GA labels are the source of truth in `labelReconcileInfo` and `GetZoneKey`.
 
 #### Alpha (v1.40, both gates)
@@ -397,7 +438,7 @@ Labels for zones, regions and instance-type have been beta since v1.3, they are 
 
 #### Beta, `RejectDeprecatedTopologyLabels` (v1.41)
 
-- The usage metric has shipped in two releases (v1.39 and v1.40).
+- The usage and read metrics have shipped in two releases (v1.39 and v1.40).
 - No open bug against the admission plugin from alpha.
 - The opt-out label and the rejection error are documented.
 - The change is announced on dev@kubernetes.io and to SIG Storage, SIG Autoscaling and SIG Cluster Lifecycle one release earlier.
@@ -406,6 +447,7 @@ Labels for zones, regions and instance-type have been beta since v1.3, they are 
 
 - Usage metric numbers from v1.41 and v1.42 are recorded in this KEP, from SIG members' clusters and cloud provider CI.
 - The correction metric shows no steady `mismatch` count in those clusters.
+- The read metric shows no steady count of requests that select `nodes` on a beta label in those clusters.
 - cluster-autoscaler node templates no longer set the beta labels, and vsphere-csi-driver defaults to the GA topology keys.
 - SIG Cloud Provider reviews the numbers and agrees to turn the gate on by default. If the numbers do not support it, this step moves out and the KEP records why.
 
@@ -419,6 +461,7 @@ Labels for zones, regions and instance-type have been beta since v1.3, they are 
 #### GA, `OmitDeprecatedTopologyLabels` (v1.45 or later)
 
 - The gate has been on by default for at least two releases.
+- The read metric shows no steady count of requests that select `nodes` on a beta label for two releases, in SIG members' clusters and cloud provider CI.
 - No open report of a workload that stopped scheduling because a node lacks the beta labels.
 
 #### Deprecation
@@ -443,7 +486,7 @@ This edge case would only occur if users have not replaced usage of the beta lab
 
 Upgrade:
 
-* **To v1.39 and v1.40.** No action. The two metrics appear. An admin uses the usage metric to find and fix use of the beta labels.
+* **To v1.39 and v1.40.** No action. The three metrics appear. An admin uses the usage and read metrics to find and fix use of the beta labels.
 * **To v1.41.** `RejectDeprecatedTopologyLabels` is on by default. Stored objects are not touched, and controllers keep creating Pods from existing templates. A new object that uses a beta key is rejected. The admin fixes the manifest, sets the opt-out label on the namespace, or turns the gate off.
 * **To v1.43.** `OmitDeprecatedTopologyLabels` is on by default. Nodes registered after the cloud controller manager upgrade have no beta labels. Before this upgrade the admin checks that the usage metric shows no remaining use, or turns the gate off.
 
@@ -487,7 +530,7 @@ The answers below cover the removal plan. The promotion to GA in v1.17 predates 
   - Will enabling / disabling the feature require downtime or reprovisioning
     of a node? No.
 
-The two metrics and the change of source of truth in v1.39 have no feature gate.
+The three metrics and the change of source of truth in v1.39 have no feature gate.
 
 ###### Does enabling the feature change any default behavior?
 
@@ -541,6 +584,7 @@ Yes. This is the removal plan for three node labels that have been deprecated si
 ###### How can an operator determine if the feature is in use by workloads?
 
 * `apiserver_deprecated_node_label_usage_total` above zero shows that workloads still use the beta labels. Its `resource`, `field` and `verb` labels show where.
+* `apiserver_deprecated_node_label_selector_requests_total` above zero shows that clients still select nodes or `PersistentVolume` objects on the beta labels. The `k8s.io/deprecated-label-selector` audit annotation shows which client.
 * `kubectl get namespaces -l node.kubernetes.io/allow-deprecated-topology-labels=true` lists the namespaces that opted out.
 * `kubectl get nodes -l '!failure-domain.beta.kubernetes.io/zone'` lists the nodes registered without beta labels.
 
@@ -560,10 +604,14 @@ No new SLO. The admission plugin runs inside the existing API request latency SL
   - Components exposing the metric: `kube-apiserver`
   - Metric name: `apiserver_deprecated_node_label_usage_total`
   - Components exposing the metric: `kube-apiserver`
+  - Metric name: `apiserver_deprecated_node_label_selector_requests_total`
+  - Components exposing the metric: `kube-apiserver`
   - Metric name: `cloud_node_controller_topology_label_corrections_total`
   - Components exposing the metric: cloud controller manager
 
 ###### Are there any missing metrics that would be useful to have to improve observability of this feature?
+
+Nothing measures a client that fetches objects with no label selector and reads the beta label from them. `kube-apiserver` cannot see that, so it stays with the source inventory.
 
 A gauge in `kube-controller-manager` of nodes whose beta and GA labels disagree would cover nodes that no cloud controller manager reconciles. It is left out for now because `kubectl get nodes` with a label selector answers the same question. SIG Cloud Provider can add it if the correction metric proves too narrow.
 
@@ -594,11 +642,11 @@ No. A namespace that opts out gains one label. A node registered with `OmitDepre
 
 ###### Will enabling / using this feature result in increasing time taken by any operations covered by existing SLIs/SLOs?
 
-Not measurably. The plugin walks the same selector fields that the warning code already walks on every create and update.
+Not measurably. The plugin walks the same selector fields that the warning code already walks on every create and update. The read check looks at the label selector that `kube-apiserver` has already parsed, on list, watch and deletecollection requests for two resources.
 
 ###### Will enabling / using this feature result in non-negligible increase of resource usage (CPU, RAM, disk, IO, ...) in any components?
 
-No. The usage metric is bounded by five label keys, six fields, two verbs and the resources in the table in [Design Details](#design-details).
+No. The usage metric is bounded by five label keys, eight fields, two verbs and the resources in the table in [Design Details](#design-details). The read metric is bounded by five label keys, two resources and three verbs.
 
 ###### Can enabling / using this feature result in resource exhaustion of some node resources (PIDs, sockets, inodes, etc.)?
 
@@ -667,4 +715,6 @@ Alternatives considered for the removal plan:
 * **A `ValidatingAdmissionPolicy` that each admin installs.** This moves the work from the project onto every cluster admin and gives no shared default.
 * **Reject every object that carries a beta key.** Rejecting Pod CREATE breaks scale-up of existing workloads, and rejecting `PersistentVolume` CREATE breaks provisioning with drivers that still default to the beta keys.
 * **Fold the usage count into `apiserver_requested_deprecated_apis`.** That metric tracks deprecated API versions, not field values.
+* **A client label on the read metric.** User agents are unbounded, so the client identity goes in the audit annotation.
+* **A `kube-scheduler` counter for scheduling decisions that evaluate a beta key.** It would count objects stored before v1.39 that are never rewritten. It adds a component and a SIG to the plan for a case the Pod create count already covers for workloads. It is a follow-up if the usage metric proves too narrow.
 * **A fixed lock-on release.** The number of clusters that still use the beta labels is unknown until the v1.39 metric ships, so the plan states the earliest release and the exit criteria.

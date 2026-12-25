@@ -23,7 +23,7 @@ approvers:
   - "@elmiko"
 editor: TBD
 creation-date: 2019-02-15
-last-updated: 2026-12-14
+last-updated: 2026-12-23
 status: implementable
 see-also:
   - "/keps/sig-node/20190130-node-os-arch-labels.md"
@@ -46,4 +46,5 @@ disable-supported: true
 
 metrics:
   - apiserver_deprecated_node_label_usage_total
+  - apiserver_deprecated_node_label_selector_requests_total
   - cloud_node_controller_topology_label_corrections_total
