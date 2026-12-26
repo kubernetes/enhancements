@@ -465,8 +465,10 @@ through `v1` moves to `v1beta1` when its version cache is cleared, which
 happens every HPA sync period. Until then, its reads through `v1` fail. A
 controller that already reads through `v1beta1`, because `v1beta1` has the
 higher priority, is not affected. Wait until each external metric of the HPA
-has a value in `status.currentMetrics` again. This takes at least two HPA sync
-periods, one for the cache to be cleared and one for the next read. When a
+has a value in `status.currentMetrics` again. Usually this takes at most two
+HPA sync periods: the cache is cleared within one period after the deletion,
+and the HPA reads the metric again within one more period. It takes longer
+if discovery fails or the HPA workers fall behind. When a
 read fails, the controller writes an empty entry for that metric, and
 `kubectl describe hpa` shows `<unknown>` for it. If the status update fails,
 the old values stay, so also check that the adapter receives HPA reads
