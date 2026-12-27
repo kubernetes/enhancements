@@ -1,0 +1,36 @@
+title: EvictionRequest support in kubectl drain
+kep-number: 6507
+authors:
+  - "@hjoshi123"
+owning-sig: sig-cli
+participating-sigs:
+  - sig-node
+  - sig-apps
+status: provisional
+creation-date: 2026-12-14
+reviewers:
+  - TBD
+approvers:
+  - TBD
+
+see-also:
+  - "/keps/sig-node/4563-eviction-request-api"
+replaces: []
+
+stage: alpha
+
+latest-milestone: "v1.39"
+
+# The milestone at which this feature was, or is targeted to be, at each stage.
+milestone:
+  alpha: "v1.39"
+
+feature-gates:
+  - name: EvictionRequestAPI
+    components:
+      - kube-apiserver
+      - kube-controller-manager
+disable-supported: true
+
+# The following PRR answers are required at beta release
+metrics: []
