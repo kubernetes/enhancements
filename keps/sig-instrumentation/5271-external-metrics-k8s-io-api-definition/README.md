@@ -128,9 +128,17 @@ and `custom-metrics-apiserver` rejects it in the query.
 
 The earlier GA issue
 ([kubernetes/enhancements#3135](https://github.com/kubernetes/enhancements/issues/3135#issuecomment-1065232831))
-said that #102056 will need to be addressed as part of the GA. The fixes
-suggested in #102056 are to accept more selector values or to add a new filter
-field. `v1` can take either one later without a new version.
+said that #102056 will need to be addressed as part of the GA. Two fixes are
+suggested in #102056:
+
+- Accept more selector values. This is not a compatible change under the
+  [API change rules](https://github.com/kubernetes/community/blob/master/contributors/devel/sig-architecture/api_changes.md#on-compatibility),
+  because invalid values would become valid, so it has to be decided before GA.
+- Add an optional filter field to the HPA API, and a query parameter for it.
+  This can come after GA. The HPA controller would first have to know whether
+  an adapter supports the parameter. `custom-metrics-apiserver` ignores a
+  parameter that it does not know and returns all series, and the controller
+  adds them up.
 
 SIG Instrumentation should confirm that GA can keep these semantics and track
 #102056 separately.
@@ -747,5 +755,6 @@ ignores a `versionPriority` that an operator set on purpose, and it differs
 from how the custom metrics client and the resource metrics client proposed
 in kubernetes/kubernetes#141366 select a version.
 
-Fix kubernetes/kubernetes#102056 before GA. Both fixes discussed there can be
-added to `v1` later, so GA does not need to wait for them.
+Fix kubernetes/kubernetes#102056 before GA. Both fixes also change how
+the HPA controller and the adapters handle a selector. This KEP only promotes
+the API as it is.
