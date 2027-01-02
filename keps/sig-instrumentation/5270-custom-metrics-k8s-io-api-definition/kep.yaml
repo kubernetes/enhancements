@@ -6,7 +6,7 @@ authors:
 owning-sig: sig-instrumentation
 participating-sigs:
   - sig-autoscaling
-status: provisional
+status: implementable
 creation-date: "2026-12-07"
 reviewers:
   - "@rexagod"
@@ -35,7 +35,7 @@ milestone:
 
 # The API is served through the aggregation layer and has never been gated.
 feature-gates: []
-disable-supported: true
+disable-supported: false
 
 # The following PRR answers are required at beta release
 metrics:

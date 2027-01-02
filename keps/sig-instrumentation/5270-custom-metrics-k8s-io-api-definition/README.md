@@ -45,16 +45,16 @@ Items marked with (R) are required *prior to targeting to a milestone / release*
 
 - [ ] (R) Enhancement issue in release milestone, which links to KEP dir in [kubernetes/enhancements] (not the initial KEP PR)
 - [ ] (R) KEP approvers have approved the KEP status as `implementable`
-- [ ] (R) Design details are appropriately documented
-- [ ] (R) Test plan is in place, giving consideration to SIG Architecture and SIG Testing input (including test refactors)
+- [x] (R) Design details are appropriately documented
+- [x] (R) Test plan is in place, giving consideration to SIG Architecture and SIG Testing input (including test refactors)
   - [ ] e2e Tests for all Beta API Operations (endpoints)
   - [ ] (R) Ensure GA e2e tests meet requirements for [Conformance Tests](https://github.com/kubernetes/community/blob/master/contributors/devel/sig-architecture/conformance-tests.md)
   - [ ] (R) Minimum Two Week Window for GA e2e tests to prove flake free
-- [ ] (R) Graduation criteria is in place
+- [x] (R) Graduation criteria is in place
   - [ ] (R) [all GA Endpoints](https://github.com/kubernetes/community/pull/1806) must be hit by [Conformance Tests](https://github.com/kubernetes/community/blob/master/contributors/devel/sig-architecture/conformance-tests.md) within one minor version of promotion to GA
 - [ ] (R) Production readiness review completed
 - [ ] (R) Production readiness review approved
-- [ ] "Implementation History" section is up-to-date for milestone
+- [x] "Implementation History" section is up-to-date for milestone
 - [ ] User-facing documentation has been created in [kubernetes/website], for publication to [kubernetes.io]
 - [ ] Supporting documentation—e.g., additional design documents, links to mailing list discussions/SIG meetings, relevant PRs/issues, release notes
 
@@ -119,7 +119,6 @@ either graduate or be deprecated.
   under the
   [deprecation policy](https://kubernetes.io/docs/reference/using-api/deprecation-policy/).
 - Changing `autoscaling/v2` or the HPA algorithm.
-- Graduating `external.metrics.k8s.io`, which is covered by KEP-5271.
 - Requiring any particular adapter to ship `v1` within the v1.39 release
   window. See [Graduation Criteria](#graduation-criteria).
 
@@ -287,21 +286,26 @@ A later release raises `v1` above `v1beta2`, for example to
 
 ### Compatibility matrix
 
-"Old" and "new" refer to the discovery-based client, before and after this
-KEP. The table assumes the adapter ranks `v1beta2` above `v1beta1`; otherwise
-the client uses `v1beta1` where it says `v1beta2`, which also works.
+The `v1`, `v1beta1` and `v1beta2` APIServices can be registered at the same
+time. A request is served only if an APIService is registered and available
+for the exact version requested. A request for a version that isn't registered
+gets `404 NotFound`, while requests to other registered versions are
+unaffected.
 
-| APIService registrations and discovery state | Client | Version used | Result |
-| --- | --- | --- | --- |
-| `v1beta1`, `v1beta2` | old or new | `v1beta2` | works (today) |
-| `v1` and betas, healthy; `v1` preferred | old | the highest-priority beta it knows | works |
-| `v1` and betas, healthy; `v1` preferred | new | `v1` | works |
-| `v1` and betas, healthy; `v1beta2` preferred | old or new | `v1beta2` | works |
-| `v1` deleted on rollback | new | `v1` until it re-selects, then `v1beta2` | errors until the client observes the removal |
-| leftover `v1`, unavailable | old | the highest-priority beta it knows | works |
-| leftover `v1`, backend unreachable, so `Stale` | new | `v1beta2` after re-selection | recovers |
-| leftover `v1`, adapter still answers discovery, so `Current` and preferred | new | `v1` | reads fail (`503`) until the APIService is deleted |
-| `v1` only | old | none | `no known available metric versions found` |
+The client columns list the versions each client supports. The HPA
+controller's client supports `v1` from v1.39. The table assumes the adapter
+ranks `v1beta2` above `v1beta1`.
+
+| Registered APIServices | `v1`, `v1beta2`, `v1beta1` client request | `v1beta2`, `v1beta1` client request |
+| --- | --- | --- |
+| `v1beta1` + `v1beta2` (before upgrade) | Served over `v1beta2` | Served over `v1beta2` |
+| `v1` + `v1beta1` + `v1beta2` (during migration, `v1beta2` preferred) | Served over `v1beta2` | Served over `v1beta2` |
+| `v1` + `v1beta1` + `v1beta2` (during migration, `v1` preferred) | Served over `v1` | Served over `v1beta2` |
+| `v1beta1` + `v1beta2` (after `v1` removed on rollback) | `404 NotFound` until the client re-selects, then served over `v1beta2` | Served over `v1beta2` |
+| `v1` only (after `v1beta1` and `v1beta2` removed) | Served over `v1` | Error: `no known available metric versions found` |
+
+A `v1` APIService left behind on rollback is covered in
+[Risks and Mitigations](#risks-and-mitigations).
 
 ### Test Plan
 
@@ -333,6 +337,17 @@ adapter serving multiple versions of `custom.metrics.k8s.io`. Register
 reflect it and invalidate the client's cached selection. Verify that reads
 succeed and that the adapter receives them over `v1beta2`, `v1`, `v1beta2`
 and `v1beta2`, respectively.
+
+Add a separate rollback test that deletes `v1` while it is still preferred:
+
+1. Register `v1beta2`, and `v1` at a higher priority. Start the periodic cache
+   invalidation that the HPA controller uses (`PeriodicallyInvalidate`), with a
+   short interval, and verify that the client reads over `v1`.
+2. Delete the `v1` APIService while the adapter keeps serving both versions.
+3. Verify that the same client resumes successful reads over `v1beta2`, without
+   the test invalidating the cache or recreating the client. Reads may fail
+   until discovery drops `v1` and the next invalidation, so the test polls for
+   recovery within a bounded time.
 
 ##### e2e tests
 
@@ -451,8 +466,10 @@ clients select `v1` at their next re-selection. Nothing is migrated.
 
 ###### Are there any tests for feature enablement/disablement?
 
-The planned integration test will register and remove the `v1` APIService
-and check which version the client reads.
+The planned [integration tests](#integration-tests) will register and remove
+the `v1` APIService and check which version the client reads. One of them
+deletes `v1` while it is preferred and checks that the client recovers over
+`v1beta2` through its periodic cache invalidation.
 
 ### Rollout, Upgrade and Rollback Planning
 
@@ -612,9 +629,10 @@ object is stored; no metric data is.
     confirming a beta path works.
   - Diagnostics: `kubectl get apiservice v1.custom.metrics.k8s.io -o yaml`
     and `kubectl describe hpa`.
-  - Testing: No dedicated automated test is planned. The integration test
-    covers a clean rollback. A leftover registration or a failing metric
-    handler depends on the adapter deployment.
+  - Testing: No dedicated automated test is planned. The rollback
+    integration test covers deleting the `v1` APIService. A leftover
+    registration or a failing metric handler depends on the adapter
+    deployment.
 - Adapter advertises only `v1`, and the HPA runs an old kube-controller-manager
   - Detection: HPA events report `no known available metric versions found`.
   - Mitigations: restore an adapter release that serves the betas, and its
