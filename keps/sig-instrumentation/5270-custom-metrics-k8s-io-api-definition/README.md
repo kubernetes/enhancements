@@ -206,12 +206,15 @@ and converts each through the internal type.
 
 `custom_metrics/install` registers `v1` and puts it first in priority,
 keeping the existing relative order of the betas (`v1beta1` above
-`v1beta2`), so callers that reach an adapter directly see no change in beta
-order:
+`v1beta2`):
 
 ```go
 utilruntime.Must(scheme.SetVersionPriority(v1.SchemeGroupVersion, v1beta1.SchemeGroupVersion, v1beta2.SchemeGroupVersion))
 ```
+
+custom-metrics-apiserver lists only the first version in its own group
+discovery, so it should list every version before it serves `v1`. Clients that
+go through kube-apiserver are not affected.
 
 For cluster clients, the APIService registrations decide discovery order
 ([handler_apis.go#L99-L124](https://github.com/kubernetes/kubernetes/blob/ce9710e5109/staging/src/k8s.io/kube-aggregator/pkg/apiserver/handler_apis.go#L99-L124)),
@@ -244,12 +247,11 @@ no information.
 - To keep `v1beta2` preferred for one release, give `v1` a lower
   `versionPriority` than `v1beta2`. Equal priorities make `v1` preferred.
 - On rollback to a release without `v1`, delete the `v1` APIService.
-- Adapters built on custom-metrics-apiserver install routes for the scheme's
-  versions
-  ([cmapis.go](https://github.com/kubernetes-sigs/custom-metrics-apiserver/blob/master/pkg/apiserver/cmapis.go)),
-  so they should get `v1` handlers once they depend on a `k8s.io/metrics`
-  that includes `v1`. Each deployment still registers the
-  `v1.custom.metrics.k8s.io` APIService itself.
+- custom-metrics-apiserver needs a code change to serve `v1`, not only a newer
+  `k8s.io/metrics`: a query parameter conversion for `v1`
+  ([conversion.go](https://github.com/kubernetes-sigs/custom-metrics-apiserver/blob/master/pkg/apiserver/installer/conversion.go))
+  and regenerated OpenAPI definitions. Adapters built on it should register
+  the `v1` APIService only after moving to a release with that change.
 
 **Deprecation-policy rule 4b.**
 [Rule 4b](https://kubernetes.io/docs/reference/deprecation-policy/#deprecating-parts-of-the-api)
@@ -394,8 +396,9 @@ GA does not depend on an out-of-tree adapter serving `v1`, as with KEP-5207:
 that serves it merged a month later
 ([metrics-server#1855](https://github.com/kubernetes-sigs/metrics-server/pull/1855)).
 Here agnhost exercises the `v1` path end to end before GA.
-custom-metrics-apiserver can serve `v1` once it moves to a `k8s.io/metrics`
-release that includes it. Prometheus Adapter is out of scope while its
+custom-metrics-apiserver can serve `v1` once it makes the change described in
+[Guidance for adapters](#guidance-for-adapters). Prometheus Adapter is out of
+scope while its
 [deprecation](https://github.com/kubernetes-sigs/prometheus-adapter/issues/701)
 is under discussion.
 
